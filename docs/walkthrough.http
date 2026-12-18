@@ -1,0 +1,255 @@
+@base = http://localhost:3000
+@staff = 80000000-0000-4000-8000-000000000001
+@riverside = 20000000-0000-4000-8000-000000000001
+@hilltop = 20000000-0000-4000-8000-000000000002
+@alignment = 50000000-0000-4000-8000-000000000003
+@oil = 50000000-0000-4000-8000-000000000001
+
+{{
+  const zone = "Europe/London";
+  const vinCharacters = "0123456789ABCDEFGHJKLMNPRSTUVWXYZ";
+  const plateCharacters = "ABCDEFGHJKLMNPRSTUVWXYZ0123456789";
+
+  function randomFrom(characters, length) {
+    const picks = crypto.getRandomValues(new Uint8Array(length));
+    return Array.from(picks, (pick) => characters[pick % characters.length]).join("");
+  }
+
+  async function startsOn(dealership, serviceType, date) {
+    const query = new URLSearchParams({ serviceTypeId: serviceType, date: date.toString() });
+    const response = await fetch(`${base}/api/dealerships/${dealership}/availability?${query}`, {
+      headers: { "x-dev-staff-id": staff },
+    });
+    if (!response.ok) throw new Error(`availability answered ${response.status}`);
+    const body = await response.json();
+    return body.starts.map((start) => start.localTime);
+  }
+
+  async function firstSharedStart(today) {
+    for (let days = 1; days <= 60; days += 1) {
+      const date = today.add({ days });
+      if (date.dayOfWeek > 5) continue;
+      const alignmentStarts = await startsOn(riverside, alignment, date);
+      if (alignmentStarts.length === 0) continue;
+      const oilStarts = new Set(await startsOn(hilltop, oil, date));
+      const shared = alignmentStarts.find((time) => oilStarts.has(time));
+      if (shared !== undefined) return { date, time: shared };
+    }
+    throw new Error("No weekday in the booking window lists both alignment and oil starts");
+  }
+
+  function nextSpringForwardGap(from) {
+    let probe = from;
+    for (;;) {
+      const transition = probe.getTimeZoneTransition("next");
+      if (transition === null) throw new Error(`${zone} has no clock change ahead`);
+      if (transition.offsetNanoseconds > probe.offsetNanoseconds) {
+        return transition.toPlainDateTime().subtract({ minutes: 30 });
+      }
+      probe = transition;
+    }
+  }
+
+  const now = Temporal.Now.zonedDateTimeISO(zone);
+  const today = now.toPlainDate();
+  const picked = await firstSharedStart(today);
+  exports.date = picked.date.toString();
+  exports.localStart = `${picked.date}T${picked.time}`;
+  exports.slotTime = picked.time;
+  exports.sunday = today.add({ days: 7 - (today.dayOfWeek % 7) }).toString();
+  exports.dstGapStart = nextSpringForwardGap(now).toString({ smallestUnit: "minute" });
+  exports.vin = randomFrom(vinCharacters, 17);
+  exports.otherPlate = `WALK-${randomFrom(plateCharacters, 6)}`;
+  exports.bookingKey = crypto.randomUUID();
+  console.info(`walkthrough date ${exports.date}, start ${exports.slotTime}, Sunday ${exports.sunday}, DST gap ${exports.dstGapStart}`);
+}}
+
+###
+# @name health
+GET {{base}}/health
+
+?? status == 200
+
+###
+# @name dealerships
+GET {{base}}/api/dealerships
+x-dev-staff-id: {{staff}}
+
+?? status == 200
+?? js response.parsedBody.length == 2
+
+###
+# @name service_types
+GET {{base}}/api/dealerships/{{riverside}}/service-types
+x-dev-staff-id: {{staff}}
+
+?? status == 200
+?? js response.parsedBody.some((type) => type.code === "alignment") == true
+
+###
+# @name availability
+GET {{base}}/api/dealerships/{{riverside}}/availability?serviceTypeId={{alignment}}&date={{date}}
+x-dev-staff-id: {{staff}}
+
+?? status == 200
+?? js response.parsedBody.starts.some((start) => start.localTime === slotTime) == true
+
+###
+# @name book
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{bookingKey}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "serviceTypeId": "{{alignment}}",
+  "localStart": "{{localStart}}",
+  "vehicle": { "identifiers": [{ "type": "vin", "value": "{{vin}}", "country": "GB" }] },
+  "contact": { "name": "Walkthrough Driver", "email": "walkthrough@example.test" }
+}
+
+?? status == 201
+?? body technician.displayName == Ana
+?? body bay.name == Alignment 1
+
+###
+# @name replay
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{bookingKey}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "serviceTypeId": "{{alignment}}",
+  "localStart": "{{localStart}}",
+  "vehicle": { "identifiers": [{ "type": "vin", "value": "{{vin}}", "country": "GB" }] },
+  "contact": { "name": "Walkthrough Driver", "email": "walkthrough@example.test" }
+}
+
+?? status == 201
+?? header idempotency-replayed == true
+?? js response.parsedBody.id == {{book.id}}
+
+###
+# @name key_reused
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{bookingKey}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "serviceTypeId": "{{alignment}}",
+  "localStart": "{{localStart}}",
+  "vehicle": { "identifiers": [{ "type": "vin", "value": "{{vin}}", "country": "GB" }] },
+  "contact": { "name": "Someone Else", "email": "walkthrough@example.test" }
+}
+
+?? status == 422
+?? body code == IDEMPOTENCY_KEY_REUSED
+
+###
+# @name slot_taken
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{$uuid}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "serviceTypeId": "{{alignment}}",
+  "localStart": "{{localStart}}",
+  "vehicle": { "identifiers": [{ "type": "plate", "value": "{{otherPlate}}" }] },
+  "contact": { "name": "Second Driver", "email": "second@example.test" },
+  "alternatives": { "count": 3, "withinDays": 7 }
+}
+
+?? status == 409
+?? body code == SLOT_UNAVAILABLE
+?? js response.parsedBody.alternatives.length == 3
+
+###
+# @name vehicle_busy
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{$uuid}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{hilltop}}",
+  "serviceTypeId": "{{oil}}",
+  "localStart": "{{localStart}}",
+  "vehicle": { "identifiers": [{ "type": "vin", "value": "{{vin}}", "country": "GB" }] },
+  "contact": { "name": "Walkthrough Driver", "email": "walkthrough@example.test" }
+}
+
+?? status == 409
+?? body reason == vehicle_busy
+
+###
+# @name dst_gap
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{$uuid}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "serviceTypeId": "{{alignment}}",
+  "localStart": "{{dstGapStart}}",
+  "vehicle": { "identifiers": [{ "type": "plate", "value": "{{otherPlate}}" }] },
+  "contact": { "name": "Second Driver", "email": "second@example.test" }
+}
+
+?? status == 422
+?? body code == DST_GAP
+
+###
+# @name sunday
+POST {{base}}/api/appointments
+x-dev-staff-id: {{staff}}
+Idempotency-Key: {{$uuid}}
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "serviceTypeId": "{{alignment}}",
+  "localStart": "{{sunday}}T10:00",
+  "vehicle": { "identifiers": [{ "type": "plate", "value": "{{otherPlate}}" }] },
+  "contact": { "name": "Second Driver", "email": "second@example.test" }
+}
+
+?? status == 422
+?? body code == OUTSIDE_HOURS
+
+###
+# @name cancel
+POST {{base}}/api/appointments/{{book.id}}/cancel
+x-dev-staff-id: {{staff}}
+Content-Type: application/json
+
+{ "reason": "Customer asked to rebook" }
+
+?? status == 200
+?? body status == cancelled
+
+###
+# @name cancel_again
+POST {{base}}/api/appointments/{{book.id}}/cancel
+x-dev-staff-id: {{staff}}
+Content-Type: application/json
+
+{ "reason": "Customer asked to rebook" }
+
+?? status == 200
+?? body status == cancelled
+
+###
+# @name availability_after_cancel
+GET {{base}}/api/dealerships/{{riverside}}/availability?serviceTypeId={{alignment}}&date={{date}}
+x-dev-staff-id: {{staff}}
+
+?? status == 200
+?? js response.parsedBody.starts.some((start) => start.localTime === slotTime) == true
