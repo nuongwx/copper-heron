@@ -1,4 +1,11 @@
-import { Availability, DayBoard, Dealership, LocalDate, ServiceType } from "@app/contract";
+import {
+  Appointment,
+  Availability,
+  DayBoard,
+  Dealership,
+  LocalDate,
+  ServiceType,
+} from "@app/contract";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { apiFetch, type ApiRequest } from "./client.js";
@@ -63,6 +70,18 @@ export function dayBoardQuery(dealershipId: string, date: string) {
     queryKey: ["day-board", dealershipId, date],
     queryFn: () =>
       load({ method: "GET", path: `/api/appointments?${search.toString()}`, schema: DayBoard }),
+  });
+}
+
+export function appointmentQuery(appointmentId: string) {
+  return queryOptions({
+    queryKey: ["appointment", appointmentId],
+    queryFn: () =>
+      load({
+        method: "GET",
+        path: `/api/appointments/${encodeURIComponent(appointmentId)}`,
+        schema: Appointment,
+      }),
   });
 }
 

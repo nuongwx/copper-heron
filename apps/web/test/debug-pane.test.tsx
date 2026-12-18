@@ -15,6 +15,7 @@ import {
   renderApp,
   RIVERSIDE,
   traceHeaders,
+  waitForIdle,
   type FakeApi,
 } from "./booking-fixtures.js";
 
@@ -54,7 +55,11 @@ function raceAnswers(created: number) {
   let arrived = 0;
   return http.post("/api/appointments", ({ request }) => {
     arrived += 1;
-    api.bookings.push({ key: request.headers.get("idempotency-key"), body: null });
+    api.bookings.push({
+      key: request.headers.get("idempotency-key"),
+      staff: request.headers.get("x-dev-staff-id"),
+      body: null,
+    });
     if (arrived <= created) {
       return HttpResponse.json(appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`), {
         status: 201,
@@ -73,26 +78,33 @@ test("pane shows request id and server timing for each call", async () => {
   server.use(...referenceHandlers(api, { traced: true }));
   renderApp();
   await fillValidBooking();
-  await waitFor(() => {
-    expect(inspectorStore.getSnapshot().length).toBeGreaterThanOrEqual(4);
-  });
+  await waitForIdle();
 
-  const entries = inspectorStore.getSnapshot();
-  const rows = inspectorRows();
-  expect(rows).toHaveLength(entries.length);
-  const newestFirst = [...entries].reverse();
-  newestFirst.forEach((entry, index) => {
-    const row = within(rows[index] ?? document.body);
-    expect(entry.requestId).not.toBeNull();
-    expect(row.getByText(entry.requestId ?? "")).toBeTruthy();
-    expect(
-      row.getByRole("button", { name: `Copy request ID ${entry.requestId ?? ""}` }),
-    ).toBeTruthy();
-    expect(row.getByText(entry.path)).toBeTruthy();
-    const db = entry.serverTiming.find((metric) => metric.name === "db");
-    const lock = entry.serverTiming.find((metric) => metric.name === "lock");
-    expect(row.getByText(`db ${String(db?.durMs)} ms`)).toBeTruthy();
-    expect(row.getByText(`lock ${String(lock?.durMs)} ms`)).toBeTruthy();
+  await waitFor(() => {
+    const entries = inspectorStore.getSnapshot();
+    const paths = entries.map((entry) => entry.path);
+    expect(paths).toContain(
+      `/api/appointments?${new URLSearchParams({ dealershipId: RIVERSIDE.id, date: BOOKING_DATE }).toString()}`,
+    );
+    expect(paths).toContain(
+      `/api/dealerships/${RIVERSIDE.id}/availability?${new URLSearchParams({ serviceTypeId: ALIGNMENT.id, date: BOOKING_DATE }).toString()}`,
+    );
+    const rows = inspectorRows();
+    expect(rows).toHaveLength(entries.length);
+    const newestFirst = [...entries].reverse();
+    newestFirst.forEach((entry, index) => {
+      const row = within(rows[index] ?? document.body);
+      expect(entry.requestId).not.toBeNull();
+      expect(row.getByText(entry.requestId ?? "")).toBeTruthy();
+      expect(
+        row.getByRole("button", { name: `Copy request ID ${entry.requestId ?? ""}` }),
+      ).toBeTruthy();
+      expect(row.getByText(entry.path)).toBeTruthy();
+      const db = entry.serverTiming.find((metric) => metric.name === "db");
+      const lock = entry.serverTiming.find((metric) => metric.name === "lock");
+      expect(row.getByText(`db ${String(db?.durMs)} ms`)).toBeTruthy();
+      expect(row.getByText(`lock ${String(lock?.durMs)} ms`)).toBeTruthy();
+    });
   });
 });
 
@@ -127,12 +139,39 @@ test("inspector shows the error body and clears", async () => {
   expect(inspectorStore.getSnapshot()).toHaveLength(0);
 });
 
+test("inspector shows the problem body when its code is outside the contract", async () => {
+  server.use(
+    ...referenceHandlers(api),
+    http.post("/api/appointments", () => problemResponse(409, "SLOT_HELD_ELSEWHERE")),
+  );
+  renderApp();
+  await fillValidBooking();
+  fireEvent.click(screen.getByRole("button", { name: "Book" }));
+
+  expect(
+    await within(screen.getByRole("region", { name: "New booking" })).findByText(
+      "Unexpected answer from the server (409).",
+    ),
+  ).toBeTruthy();
+  const postRow = await waitFor(() => {
+    const found = inspectorRows().find((row) => within(row).queryByText("POST") !== null);
+    if (found === undefined) throw new Error("no POST row yet");
+    return within(found);
+  });
+  fireEvent.click(postRow.getByText("Error body"));
+  const json = postRow.getByText(/"code": "SLOT_HELD_ELSEWHERE"/);
+  expect(JSON.parse(json.textContent)).toMatchObject({ code: "SLOT_HELD_ELSEWHERE", status: 409 });
+  const posted = inspectorStore.getSnapshot().find((entry) => entry.method === "POST");
+  expect(posted?.problem).toBeNull();
+});
+
 test("race panel shows capacity, counts, pass mark and refused alternatives", async () => {
   server.use(...referenceHandlers(api), raceAnswers(1));
   renderApp();
   await fillValidBooking("09:30");
   const pane = within(debugPane());
-  expect(await pane.findByText(/Riverside · Wheel alignment · 2027-01-14 09:30/)).toBeTruthy();
+  expect(await pane.findByText(/Riverside · Wheel alignment · 2027-07-14 09:30/)).toBeTruthy();
+  await waitForIdle();
   expect(pane.getByLabelText<HTMLInputElement>("Number of requests").value).toBe("10");
   const recordedBefore = inspectorStore.getSnapshot().length;
 

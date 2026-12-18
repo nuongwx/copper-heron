@@ -2,7 +2,11 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { inspectorStore } from "../src/debug/inspector-store.js";
+import { SEEDED_STAFF } from "../src/staff/seeded-staff.js";
+import { staffStore } from "../src/staff/staff-store.js";
 import {
   appointmentAt,
   bookingForm,
@@ -11,6 +15,7 @@ import {
   expectedBody,
   fillValidBooking,
   formControls,
+  HILLTOP,
   inputByLabel,
   installScrollSpy,
   OIL,
@@ -18,12 +23,17 @@ import {
   recordBooking,
   referenceHandlers,
   renderApp,
+  RIVERSIDE,
   submitBooking,
+  waitForIdle,
   type FakeApi,
 } from "./booking-fixtures.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNCONFIRMED = "We could not confirm this booking. Check the board before booking again.";
+const RESENDING = "No answer yet. Sending the same booking once more, retrying as Riley…";
+const [RILEY, SAM] = SEEDED_STAFF;
+const RESEND_WINDOW_MS = 400;
 
 const server = setupServer();
 let api: FakeApi = createFakeApi();
@@ -41,6 +51,7 @@ afterEach(() => {
   cleanup();
   server.resetHandlers();
   inspectorStore.clear();
+  staffStore.select(RILEY.id);
 });
 afterAll(() => {
   server.close();
@@ -66,6 +77,33 @@ function created(appointment = booked): () => Response {
 
 function networkError(): () => Response {
   return () => HttpResponse.error();
+}
+
+function noAnswer(): () => Promise<Response> {
+  return async () => {
+    await delay("infinite");
+    return HttpResponse.json(booked, { status: 201 });
+  };
+}
+
+function heldAnswer(): { respond: () => Promise<Response>; answer: (response: Response) => void } {
+  let answer: (response: Response) => void = () => undefined;
+  const respond = () =>
+    new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  return {
+    respond,
+    answer: (response) => {
+      answer(response);
+    },
+  };
+}
+
+function staffPicker(): HTMLSelectElement {
+  const picker = screen.getByLabelText("Acting as");
+  if (!(picker instanceof HTMLSelectElement)) throw new Error("staff picker is not a select");
+  return picker;
 }
 
 function slotUnavailable(alternatives: { localStart: string; capacity: number }[]) {
@@ -99,7 +137,7 @@ test("shows alternatives on refusal and books one on click", async () => {
       slotUnavailable([
         { localStart: `${BOOKING_DATE}T10:00`, capacity: 2 },
         { localStart: `${BOOKING_DATE}T10:15`, capacity: 1 },
-        { localStart: "2027-01-15T09:00", capacity: 1 },
+        { localStart: "2027-07-15T09:00", capacity: 1 },
       ]),
       created(appointmentAt(`${BOOKING_DATE}T10:15`, `${BOOKING_DATE}T11:00`)),
     ]),
@@ -118,7 +156,7 @@ test("shows alternatives on refusal and books one on click", async () => {
     within(alternatives)
       .getAllByRole("button")
       .map((b) => b.textContent),
-  ).toEqual(["10:00", "10:15", "2027-01-15 09:00"]);
+  ).toEqual(["10:00", "10:15", "Thu 15 Jul 09:00"]);
 
   fireEvent.click(within(alternatives).getByRole("button", { name: "10:15" }));
 
@@ -325,6 +363,24 @@ test("a final answer starts a new key", async () => {
   ]);
 });
 
+test.each([502, 504])("gateway answer %i keeps the key", async (status) => {
+  server.use(answerInOrder([() => new HttpResponse("upstream failed", { status }), created()]));
+  renderApp();
+  await fillValidBooking();
+
+  submitBooking();
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain(
+      "The server could not finish this booking.",
+    );
+  });
+  submitBooking();
+  await screen.findByRole("group", { name: "Booking made" });
+
+  expect(api.bookings).toHaveLength(2);
+  expect(api.bookings[1].key).toBe(api.bookings[0].key);
+});
+
 test("server error keeps the key", async () => {
   server.use(answerInOrder([() => problemResponse(500, "INTERNAL"), created()]));
   renderApp();
@@ -469,4 +525,281 @@ test("after Book the outcome scrolls into view and takes focus", async () => {
   await waitFor(() => {
     expect(document.activeElement).toBe(screen.getByLabelText("Dealership"));
   });
+});
+
+test("inputs and button stay disabled through the automatic resend", async () => {
+  const resend = heldAnswer();
+  server.use(answerInOrder([noAnswer(), resend.respond]));
+  renderApp(RESEND_WINDOW_MS);
+  await fillValidBooking();
+
+  submitBooking();
+
+  await waitFor(() => {
+    expect(api.bookings).toHaveLength(2);
+  });
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toBe(RESENDING);
+  });
+  const controls = formControls();
+  expect(controls.length).toBeGreaterThan(8);
+  expect(controls.filter((control) => !control.disabled)).toEqual([]);
+  expect(screen.getByRole("button", { name: "Book" })).toHaveProperty("disabled", true);
+
+  resend.answer(created()());
+  await screen.findByRole("group", { name: "Booking made" });
+  expect(api.bookings).toHaveLength(2);
+});
+
+test("staff picker is locked while a booking is in flight, the resend included", async () => {
+  const resend = heldAnswer();
+  server.use(answerInOrder([noAnswer(), resend.respond]));
+  renderApp(RESEND_WINDOW_MS);
+  await fillValidBooking();
+  expect(staffPicker().disabled).toBe(false);
+
+  submitBooking();
+
+  await waitFor(() => {
+    expect(api.bookings).toHaveLength(1);
+  });
+  expect(staffPicker().disabled).toBe(true);
+  await waitFor(() => {
+    expect(api.bookings).toHaveLength(2);
+  });
+  expect(staffPicker().disabled).toBe(true);
+
+  resend.answer(created()());
+  await screen.findByRole("group", { name: "Booking made" });
+  await waitFor(() => {
+    expect(staffPicker().disabled).toBe(false);
+  });
+});
+
+test("the automatic resend carries the staff member the booking started under", async () => {
+  server.use(
+    answerInOrder([
+      async () => {
+        staffStore.select(SAM.id);
+        return noAnswer()();
+      },
+      created(),
+    ]),
+  );
+  renderApp(50);
+  await fillValidBooking();
+
+  submitBooking();
+
+  await screen.findByRole("group", { name: "Booking made" });
+  expect(api.bookings.map((call) => call.staff)).toEqual([RILEY.id, RILEY.id]);
+  expect(api.bookings[1].key).toBe(api.bookings[0].key);
+});
+
+test("switching staff keeps the form, a kept key and a shown booking", async () => {
+  server.use(answerInOrder([networkError(), networkError(), created()]));
+  renderApp(50);
+  await fillValidBooking();
+  submitBooking();
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain(UNCONFIRMED);
+  });
+  server.use(
+    http.get("/api/dealerships", async () => {
+      await delay(30);
+      return HttpResponse.json([RIVERSIDE, HILLTOP]);
+    }),
+  );
+
+  fireEvent.change(staffPicker(), { target: { value: SAM.id } });
+  await waitForIdle();
+
+  expect(inputByLabel("Name").value).toBe("Jo Bloggs");
+  expect((await bookingAnnouncement()).textContent).toContain(UNCONFIRMED);
+  submitBooking();
+  const confirmation = await screen.findByRole("group", { name: "Booking made" });
+  expect(api.bookings).toHaveLength(3);
+  expect(api.bookings[2].key).toBe(api.bookings[0].key);
+  expect(api.bookings[2].staff).toBe(RILEY.id);
+
+  fireEvent.change(staffPicker(), { target: { value: RILEY.id } });
+  await waitForIdle();
+
+  expect(confirmation.isConnected).toBe(true);
+  expect(screen.getByRole("group", { name: "Booking made" })).toBe(confirmation);
+  expect(screen.getByRole("button", { name: "Book" })).toHaveProperty("disabled", true);
+});
+
+test("cancelling the booking on show updates its confirmation", async () => {
+  server.use(
+    answerInOrder([created()]),
+    http.post("/api/appointments/:id/cancel", () => {
+      const cancelled = { ...booked, status: "cancelled" as const };
+      api.appointments = [cancelled];
+      return HttpResponse.json(cancelled);
+    }),
+  );
+  renderApp();
+  await fillValidBooking();
+  submitBooking();
+  const confirmation = await screen.findByRole("group", { name: "Booking made" });
+  expect(within(confirmation).getByText("confirmed")).toBeTruthy();
+
+  const dayBoard = screen.getByRole("region", { name: "Day board" });
+  const card = await within(dayBoard).findByRole("article");
+  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+  fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
+    target: { value: "Customer called" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+
+  await waitFor(() => {
+    expect(
+      within(screen.getByRole("group", { name: "Booking made" })).getByText("cancelled"),
+    ).toBeTruthy();
+  });
+  const headline = (await bookingAnnouncement()).textContent;
+  expect(headline).toBe("Cancelled 09:30–10:15 on 2027-07-14.");
+  expect(headline).not.toContain("Booked");
+  expect(
+    within(screen.getByRole("group", { name: "Booking made" })).queryByText("confirmed"),
+  ).toBeNull();
+});
+
+test("the focused outcome draws a focus outline", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(resolve(import.meta.dirname, "../src/app.css"), "utf8");
+  document.head.append(style);
+  const rules = Array.from(style.sheet?.cssRules ?? []).flatMap((rule) =>
+    rule instanceof CSSStyleRule &&
+    rule.selectorText.split(",").some((selector) => selector.trim() === ".outcome:focus")
+      ? [rule]
+      : [],
+  );
+  style.remove();
+
+  const outline = rules.reduce(
+    (current, rule) => ({
+      style: rule.style.getPropertyValue("outline-style") || current.style,
+      width: rule.style.getPropertyValue("outline-width") || current.width,
+    }),
+    { style: "none", width: "0" },
+  );
+  expect(outline.style).toBe("solid");
+  expect(outline.width).not.toBe("0");
+});
+
+test("a kept key is resent with the staff member it was first sent with", async () => {
+  const retry = heldAnswer();
+  server.use(
+    answerInOrder([
+      networkError(),
+      networkError(),
+      retry.respond,
+      () => problemResponse(409, "SLOT_UNAVAILABLE", { reason: "taken" }),
+    ]),
+  );
+  renderApp(RESEND_WINDOW_MS);
+  await fillValidBooking();
+  submitBooking();
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain(UNCONFIRMED);
+  });
+
+  fireEvent.change(staffPicker(), { target: { value: SAM.id } });
+  await waitForIdle();
+  submitBooking();
+
+  await waitFor(() => {
+    expect(api.bookings).toHaveLength(3);
+  });
+  expect((await bookingAnnouncement()).textContent).toBe("Booking… retrying as Riley.");
+  expect(api.bookings[2]).toMatchObject({ key: api.bookings[0].key, staff: RILEY.id });
+
+  retry.answer(problemResponse(409, "SLOT_UNAVAILABLE", { reason: "taken" }));
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain("taken by another booking");
+  });
+  submitBooking();
+  await waitFor(() => {
+    expect(api.bookings).toHaveLength(4);
+  });
+  expect(api.bookings[3].staff).toBe(SAM.id);
+  expect(api.bookings[3].key).not.toBe(api.bookings[0].key);
+});
+
+test("the automatic resend names the staff member it is sent as", async () => {
+  const resend = heldAnswer();
+  server.use(answerInOrder([noAnswer(), resend.respond]));
+  renderApp(RESEND_WINDOW_MS);
+  await fillValidBooking();
+
+  submitBooking();
+
+  expect((await bookingAnnouncement()).textContent).toBe("Booking…");
+  await waitFor(() => {
+    expect(api.bookings).toHaveLength(2);
+  });
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toBe(RESENDING);
+  });
+  resend.answer(created()());
+  await screen.findByRole("group", { name: "Booking made" });
+});
+
+test("a hint names who a kept key will be retried as once the picker differs", async () => {
+  server.use(answerInOrder([networkError(), networkError()]));
+  const hint =
+    "The unconfirmed earlier attempt will be retried as Riley. Change the form to start a new booking as Sam.";
+  renderApp(50);
+  await fillValidBooking();
+  submitBooking();
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain(UNCONFIRMED);
+  });
+  expect(screen.queryByText(hint)).toBeNull();
+
+  fireEvent.change(staffPicker(), { target: { value: SAM.id } });
+  expect(await screen.findByText(hint)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Book" }).getAttribute("aria-describedby")).toBe(
+    screen.getByText(hint).id,
+  );
+
+  fireEvent.change(staffPicker(), { target: { value: RILEY.id } });
+  expect(screen.queryByText(hint)).toBeNull();
+  fireEvent.change(staffPicker(), { target: { value: SAM.id } });
+  expect(screen.getByText(hint)).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "020 7946 0000" } });
+  expect(screen.queryByText(hint)).toBeNull();
+  fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "" } });
+  expect(screen.queryByText(hint)).toBeNull();
+});
+
+test("the retry hint goes once the kept key gets a final answer", async () => {
+  server.use(
+    answerInOrder([
+      networkError(),
+      networkError(),
+      () => problemResponse(409, "SLOT_UNAVAILABLE", { reason: "taken" }),
+    ]),
+  );
+  const hint =
+    "The unconfirmed earlier attempt will be retried as Riley. Change the form to start a new booking as Sam.";
+  renderApp(50);
+  await fillValidBooking();
+  submitBooking();
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain(UNCONFIRMED);
+  });
+  fireEvent.change(staffPicker(), { target: { value: SAM.id } });
+  expect(await screen.findByText(hint)).toBeTruthy();
+
+  submitBooking();
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toContain("taken by another booking");
+  });
+
+  expect(api.bookings[2]).toMatchObject({ key: api.bookings[0].key, staff: RILEY.id });
+  expect(screen.queryByText(hint)).toBeNull();
 });

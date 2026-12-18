@@ -13,12 +13,15 @@ import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } 
 import { z } from "zod";
 import { apiFetch, DEFAULT_TIMEOUT_MS, type ApiResult } from "../api/client.js";
 import {
+  appointmentQuery,
   availabilityQuery,
   isLocalDate,
   loadFailure,
   refreshBookings,
   serviceTypesQuery,
 } from "../api/queries.js";
+import { SEEDED_STAFF } from "../staff/seeded-staff.js";
+import { staffStore, useSelectedStaffId } from "../staff/staff-store.js";
 import { clockOf, datePartOf, localRange } from "../time/local-values.js";
 import { Alternatives, refusalText, type Alternative } from "./Alternatives.js";
 import { useIdempotencyKey } from "./use-idempotency-key.js";
@@ -26,6 +29,17 @@ import { useIdempotencyKey } from "./use-idempotency-key.js";
 const MAX_IDENTIFIERS = 5;
 const ALTERNATIVES_ASKED = { count: 3, withinDays: 7 } as const;
 const UNCONFIRMED = "We could not confirm this booking. Check the board before booking again.";
+
+const statusHeadlines: Record<Appointment["status"], string> = {
+  confirmed: "Booked",
+  arrived: "Arrived",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+
+function staffNameOf(staffId: string): string {
+  return SEEDED_STAFF.find((staff) => staff.id === staffId)?.name ?? staffId;
+}
 
 const identifierTypeNames: Record<VehicleIdentifierType, string> = {
   vin: "VIN",
@@ -85,7 +99,7 @@ type Notice =
 
 type Phase =
   | { kind: "editing"; notice: Notice | null; answeredFor: string | null }
-  | { kind: "sending"; resend: boolean }
+  | { kind: "sending"; resend: boolean; retryingAs: string | null }
   | { kind: "booked"; appointment: Appointment }
   | { kind: "bookedUnreadable" };
 
@@ -278,6 +292,7 @@ export interface BookingFormProps {
   onDealershipChange: (dealershipId: string) => void;
   onDateChange: (date: string) => void;
   onSelectionChange?: (selection: FormSelection) => void;
+  onSendingChange?: (sending: boolean) => void;
   timeoutMs?: number;
 }
 
@@ -288,6 +303,7 @@ export function BookingForm({
   onDealershipChange,
   onDateChange,
   onSelectionChange,
+  onSendingChange,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }: BookingFormProps) {
   const queryClient = useQueryClient();
@@ -333,10 +349,32 @@ export function BookingForm({
 
   const formState = formStateOf(draft, dealership.id, serviceTypeId, date);
   const keys = useIdempotencyKey(formState);
+  const selectedStaffId = useSelectedStaffId();
+
+  const madeAppointment = phase.kind === "booked" ? phase.appointment : null;
+  const shownQuery = useQuery({
+    ...appointmentQuery(madeAppointment?.id ?? ""),
+    enabled: false,
+    initialData: madeAppointment ?? undefined,
+    staleTime: Infinity,
+  });
+  const shownAppointment = madeAppointment === null ? null : (shownQuery.data ?? madeAppointment);
 
   const sending = phase.kind === "sending";
   const closed = phase.kind === "booked" || phase.kind === "bookedUnreadable";
   const locked = sending || closed;
+
+  useEffect(() => {
+    onSendingChange?.(sending);
+    return () => {
+      onSendingChange?.(false);
+    };
+  }, [onSendingChange, sending]);
+
+  const retryHint =
+    !locked && keys.keptStaffId !== null && keys.keptStaffId !== selectedStaffId
+      ? `The unconfirmed earlier attempt will be retried as ${staffNameOf(keys.keptStaffId)}. Change the form to start a new booking as ${staffNameOf(selectedStaffId)}.`
+      : null;
 
   const idOf = (key: string) => `${baseId}-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
   const errorIdOf = (key: string) => `${idOf(key)}-error`;
@@ -396,9 +434,10 @@ export function BookingForm({
 
     stage.current = "sending";
     setFieldErrors({});
-    setPhase({ kind: "sending", resend: false });
+    const { key: idempotencyKey, staffId, kept } = keys.keyFor(state, staffStore.getSnapshot());
+    const retryingAs = staffNameOf(staffId);
+    setPhase({ kind: "sending", resend: false, retryingAs: kept ? retryingAs : null });
     requestFocus("outcome");
-    const idempotencyKey = keys.keyFor(state);
     const post = () =>
       apiFetch({
         method: "POST",
@@ -406,18 +445,21 @@ export function BookingForm({
         schema: Appointment,
         body: parsed.data,
         idempotencyKey,
+        staffId,
         timeoutMs,
       });
 
     let result = await post();
     if (result.status === 0) {
-      setPhase({ kind: "sending", resend: true });
+      setPhase({ kind: "sending", resend: true, retryingAs });
       result = await post();
     }
     keys.settle(result.status);
 
     if (isSuccess(result.status)) {
       stage.current = "closed";
+      if (result.ok)
+        queryClient.setQueryData(appointmentQuery(result.data.id).queryKey, result.data);
       setPhase(
         result.ok ? { kind: "booked", appointment: result.data } : { kind: "bookedUnreadable" },
       );
@@ -460,9 +502,15 @@ export function BookingForm({
 
   let announcement: ReactNode = null;
   if (phase.kind === "sending") {
-    announcement = phase.resend ? "No answer yet. Sending the same booking once more…" : "Booking…";
+    if (phase.resend) {
+      announcement = `No answer yet. Sending the same booking once more, retrying as ${phase.retryingAs ?? ""}…`;
+    } else {
+      announcement =
+        phase.retryingAs === null ? "Booking…" : `Booking… retrying as ${phase.retryingAs}.`;
+    }
   } else if (phase.kind === "booked") {
-    announcement = `Booked ${localRange(phase.appointment.localStart, phase.appointment.localEnd)} on ${datePartOf(phase.appointment.localStart)}.`;
+    const headline = shownAppointment ?? phase.appointment;
+    announcement = `${statusHeadlines[headline.status]} ${localRange(headline.localStart, headline.localEnd)} on ${datePartOf(headline.localStart)}.`;
   } else if (phase.kind === "bookedUnreadable") {
     announcement =
       "The booking was made, but its details could not be read. The board has been refreshed: check it there.";
@@ -488,11 +536,13 @@ export function BookingForm({
   }
 
   const tone =
-    phase.kind === "booked" || phase.kind === "bookedUnreadable"
-      ? "success"
-      : phase.kind === "editing" && phase.notice !== null
-        ? "warning"
-        : "neutral";
+    shownAppointment?.status === "cancelled"
+      ? "neutral"
+      : phase.kind === "booked" || phase.kind === "bookedUnreadable"
+        ? "success"
+        : phase.kind === "editing" && phase.notice !== null
+          ? "warning"
+          : "neutral";
 
   return (
     <div className="booking">
@@ -747,9 +797,19 @@ export function BookingForm({
           <label htmlFor={idOf("alternatives")}>Suggest other times if this one is not free</label>
         </div>
 
-        <button type="submit" className="primary" disabled={locked}>
+        <button
+          type="submit"
+          className="primary"
+          disabled={locked}
+          aria-describedby={retryHint === null ? undefined : idOf("retry-hint")}
+        >
           Book
         </button>
+        {retryHint !== null && (
+          <p id={idOf("retry-hint")} className="hint retry-hint">
+            {retryHint}
+          </p>
+        )}
       </form>
 
       <div
@@ -774,10 +834,10 @@ export function BookingForm({
             />
           )}
 
-        {phase.kind === "booked" && (
+        {shownAppointment !== null && (
           <BookingMade
-            appointment={phase.appointment}
-            serviceName={serviceNameOf(phase.appointment.serviceTypeId)}
+            appointment={shownAppointment}
+            serviceName={serviceNameOf(shownAppointment.serviceTypeId)}
           />
         )}
 

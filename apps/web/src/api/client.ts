@@ -14,6 +14,7 @@ export interface ApiRequest<T> {
   schema: ZodType<T>;
   body?: unknown;
   idempotencyKey?: string;
+  staffId?: string;
   timeoutMs?: number;
 }
 
@@ -28,6 +29,7 @@ interface Answer {
   requestId: string | null;
   serverTiming: TimingMetric[];
   problem: Problem | null;
+  problemBody: string | null;
   body: JsonBody;
 }
 
@@ -38,13 +40,14 @@ const unanswered: Answer = {
   requestId: null,
   serverTiming: [],
   problem: null,
+  problemBody: null,
   body: unreadable,
 };
 
 function headersFor(req: ApiRequest<unknown>): Headers {
   const headers = new Headers({
     accept: "application/json, application/problem+json",
-    "x-dev-staff-id": staffStore.getSnapshot(),
+    "x-dev-staff-id": req.staffId ?? staffStore.getSnapshot(),
   });
   if (req.body !== undefined) headers.set("content-type", "application/json");
   if (req.idempotencyKey !== undefined) headers.set("idempotency-key", req.idempotencyKey);
@@ -70,13 +73,20 @@ function problemOf(response: Response, body: JsonBody): Problem | null {
   return parsed.success ? parsed.data : null;
 }
 
+function problemBodyOf(response: Response, text: string, body: JsonBody): string | null {
+  if (!isProblemResponse(response)) return null;
+  return body.readable ? JSON.stringify(body.value, null, 2) : text;
+}
+
 async function answerOf(response: Response): Promise<Answer> {
-  const body = jsonOf(await response.text());
+  const text = await response.text();
+  const body = jsonOf(text);
   return {
     status: response.status,
     requestId: response.headers.get("x-request-id"),
     serverTiming: parseServerTiming(response.headers.get("server-timing")),
     problem: problemOf(response, body),
+    problemBody: problemBodyOf(response, text, body),
     body,
   };
 }
@@ -117,6 +127,7 @@ export async function apiFetch<T>(req: ApiRequest<T>): Promise<ApiResult<T>> {
     durationMs: performance.now() - started,
     serverTiming: answer.serverTiming,
     problem: answer.problem,
+    problemBody: answer.problemBody,
     startedAt: performance.timeOrigin + started,
   });
   if (isSuccess(answer.status) && answer.body.readable) {

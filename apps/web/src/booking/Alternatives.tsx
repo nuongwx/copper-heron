@@ -1,6 +1,6 @@
 import type { RefusalReason, SlotUnavailableProblem } from "@app/contract";
 import { useId } from "react";
-import { clockOf, datePartOf } from "../time/local-values.js";
+import { clockOf, datePartOf, dayLabelOf } from "../time/local-values.js";
 
 export type Alternative = NonNullable<SlotUnavailableProblem["alternatives"]>[number];
 
@@ -25,7 +25,7 @@ interface AlternativesProps {
 function labelOf(localStart: string, date: string): string {
   return datePartOf(localStart) === date
     ? clockOf(localStart)
-    : `${datePartOf(localStart)} ${clockOf(localStart)}`;
+    : `${dayLabelOf(datePartOf(localStart))} ${clockOf(localStart)}`;
 }
 
 export function Alternatives({ alternatives, date, disabled, onPick }: AlternativesProps) {

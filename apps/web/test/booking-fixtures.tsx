@@ -1,8 +1,8 @@
 import type { Appointment, DayBoard, Dealership, ServiceType } from "@app/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, type RenderResult } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, type RenderResult } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { vi, type Mock } from "vitest";
+import { expect, vi, type Mock } from "vitest";
 import { App } from "../src/App.js";
 
 export const RIVERSIDE: Dealership = {
@@ -45,7 +45,14 @@ export const TECHNICIANS = [
   { id: "70000000-0000-4000-8000-000000000002", displayName: "Ben" },
 ];
 
-export const BOOKING_DATE = "2027-01-14";
+export const BOOKING_DATE = "2027-07-14";
+
+export function londonInstant(localDateTime: string): string {
+  return Temporal.PlainDateTime.from(localDateTime)
+    .toZonedDateTime(RIVERSIDE.timeZone)
+    .toInstant()
+    .toString();
+}
 
 export function appointmentAt(
   localStart: string,
@@ -62,17 +69,18 @@ export function appointmentAt(
     localStart,
     localEnd,
     timeZone: RIVERSIDE.timeZone,
-    startsAt: `${localStart}:00Z`,
-    endsAt: `${localEnd}:00Z`,
+    startsAt: londonInstant(localStart),
+    endsAt: londonInstant(localEnd),
     status: "confirmed",
     contact: { name: "Jo Bloggs", email: "jo@example.test", phone: null },
-    createdAt: "2027-01-10T12:00:00Z",
+    createdAt: "2027-07-10T12:00:00Z",
     ...overrides,
   };
 }
 
 export interface BookingCall {
   key: string | null;
+  staff: string | null;
   body: unknown;
 }
 
@@ -128,6 +136,12 @@ export function referenceHandlers(api: FakeApi, { traced = false }: ReferenceOpt
         { headers: headers() },
       );
     }),
+    http.get("/api/appointments/:id", ({ params }) => {
+      const found = api.appointments.find((appointment) => appointment.id === params.id);
+      return found === undefined
+        ? problemResponse(404, "NOT_FOUND")
+        : HttpResponse.json(found, { headers: headers() });
+    }),
     http.get("/api/appointments", ({ request }) => {
       const search = new URL(request.url).searchParams;
       const date = search.get("date") ?? "";
@@ -149,6 +163,7 @@ export function referenceHandlers(api: FakeApi, { traced = false }: ReferenceOpt
 export async function recordBooking(api: FakeApi, request: Request): Promise<void> {
   api.bookings.push({
     key: request.headers.get("idempotency-key"),
+    staff: request.headers.get("x-dev-staff-id"),
     body: await request.json(),
   });
 }
@@ -168,10 +183,19 @@ export function problemResponse(status: number, code: string, extensions: object
   );
 }
 
+let renderedClient: QueryClient | null = null;
+
+export async function waitForIdle(): Promise<void> {
+  await waitFor(() => {
+    expect(renderedClient?.isFetching()).toBe(0);
+  });
+}
+
 export function renderApp(bookingTimeoutMs?: number): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  renderedClient = queryClient;
   return render(
     <QueryClientProvider client={queryClient}>
       <App bookingTimeoutMs={bookingTimeoutMs} />

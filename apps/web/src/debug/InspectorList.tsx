@@ -104,10 +104,10 @@ function InspectorRow({ entry }: InspectorRowProps) {
           ))}
         </div>
       )}
-      {entry.problem !== null && (
+      {entry.problemBody !== null && (
         <details className="inspector-body">
           <summary>Error body</summary>
-          <pre>{JSON.stringify(entry.problem, null, 2)}</pre>
+          <pre>{entry.problemBody}</pre>
         </details>
       )}
     </li>

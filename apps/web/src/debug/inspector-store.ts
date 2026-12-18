@@ -11,6 +11,7 @@ export interface InspectorEntry {
   durationMs: number;
   serverTiming: TimingMetric[];
   problem: Problem | null;
+  problemBody: string | null;
   startedAt: number;
 }
 

@@ -14,6 +14,7 @@ function entryFor(path: string): Omit<InspectorEntry, "id"> {
     durationMs: 1,
     serverTiming: [],
     problem: null,
+    problemBody: null,
     startedAt: 0,
   };
 }

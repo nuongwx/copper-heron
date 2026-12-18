@@ -316,6 +316,10 @@ legend {
   background: #f6f8fa;
 }
 
+.board-table td.busy {
+  background: #ddf4ff;
+}
+
 .board-table th[scope="row"] {
   width: 4rem;
   white-space: nowrap;
@@ -383,12 +387,13 @@ legend {
 }
 
 .outcome:focus {
-  outline: none;
-}
-
-.outcome:focus-visible {
   outline: 2px solid #0969da;
   outline-offset: 4px;
+}
+
+.panel h2:focus {
+  outline: 2px solid #0969da;
+  outline-offset: 2px;
 }
 
 .debug-pane {
