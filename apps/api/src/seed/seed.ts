@@ -182,10 +182,24 @@ const staff = [
   },
 ];
 
-function nextWeekday(date: Temporal.PlainDate): Temporal.PlainDate {
-  let next = date.add({ days: 1 });
-  while (next.dayOfWeek > 5) next = next.add({ days: 1 });
-  return next;
+const LAST_WEEKDAY = 5;
+const DAYS_PER_WEEK = 7;
+const everyWeekday: ReadonlySet<number> = new Set([1, 2, 3, 4, 5]);
+
+function nextWeekday(
+  date: Temporal.PlainDate,
+  allowed: ReadonlySet<number> = everyWeekday,
+): Temporal.PlainDate {
+  for (let days = 1; days <= DAYS_PER_WEEK; days += 1) {
+    const next = date.add({ days });
+    if (next.dayOfWeek <= LAST_WEEKDAY && allowed.has(next.dayOfWeek)) return next;
+  }
+  throw new Error(`No weekday in ${[...allowed].join(", ")}`);
+}
+
+function shiftDaysOf(technicianId: string): ReadonlySet<number> {
+  const technician = technicians.find((candidate) => candidate.id === technicianId);
+  return new Set(technician?.shifts.map(([isoWeekday]) => isoWeekday));
 }
 
 function instantAt(date: Temporal.PlainDate, time: string, timeZone: string): string {
@@ -204,16 +218,18 @@ function blockedTimeFor(
   now: Temporal.Instant,
 ): Insertable<BlockedTimeTable>[] {
   const zone = dealership.time_zone;
-  const firstWeekday = nextWeekday(now.toZonedDateTimeISO(zone).toPlainDate());
+  const today = now.toZonedDateTimeISO(zone).toPlainDate();
+  const firstWeekday = nextWeekday(today);
   if (dealership.id === ids.dealerships.riverside) {
+    const benAbsentOn = nextWeekday(today, shiftDaysOf(ids.technicians.ben));
     return [
       {
         id: ids.blockedTimes.benAbsence,
         dealership_id: dealership.id,
         kind: "technician_absence",
         technician_id: ids.technicians.ben,
-        starts_at: instantAt(firstWeekday, "13:00", zone),
-        ends_at: instantAt(firstWeekday, "17:00", zone),
+        starts_at: instantAt(benAbsentOn, "13:00", zone),
+        ends_at: instantAt(benAbsentOn, "17:00", zone),
       },
       {
         id: ids.blockedTimes.riversideLift3Outage,

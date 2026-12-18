@@ -1,4 +1,5 @@
 import { sql, type Kysely } from "kysely";
+import { runCommandLine } from "../command-line.js";
 import { createDb } from "../db/kysely.js";
 import { createPool } from "../db/pool.js";
 import type { Database } from "../db/schema.js";
@@ -14,9 +15,18 @@ export async function resetDatabase(db: Kysely<Database>): Promise<void> {
   await sql`truncate table ${sql.join(names)} restart identity cascade`.execute(db);
 }
 
+function refusalReason(env: NodeJS.ProcessEnv): string | null {
+  if (env.NODE_ENV === "production") return "db:reset refuses to run when NODE_ENV=production";
+  if (env.ALLOW_DB_RESET !== "true") {
+    return "db:reset empties every table and runs only with ALLOW_DB_RESET=true";
+  }
+  return null;
+}
+
 async function runFromCommandLine(): Promise<void> {
-  if (process.env.NODE_ENV === "production") {
-    process.stderr.write("db:reset refuses to run when NODE_ENV=production\n");
+  const refusal = refusalReason(process.env);
+  if (refusal !== null) {
+    process.stderr.write(`${refusal}\n`);
     process.exitCode = 1;
     return;
   }
@@ -34,9 +44,4 @@ async function runFromCommandLine(): Promise<void> {
   }
 }
 
-if (import.meta.main) {
-  runFromCommandLine().catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
-}
+if (import.meta.main) runCommandLine(runFromCommandLine);

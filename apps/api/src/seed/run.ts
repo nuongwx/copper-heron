@@ -1,3 +1,4 @@
+import { runCommandLine } from "../command-line.js";
 import { createDb } from "../db/kysely.js";
 import { createPool } from "../db/pool.js";
 import { systemClock } from "../time/clock.js";
@@ -19,9 +20,4 @@ async function runFromCommandLine(): Promise<void> {
   }
 }
 
-if (import.meta.main) {
-  runFromCommandLine().catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
-}
+if (import.meta.main) runCommandLine(runFromCommandLine);

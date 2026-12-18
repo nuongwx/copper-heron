@@ -3,6 +3,7 @@ import path from "node:path";
 import { Kysely, PostgresDialect } from "kysely";
 import { FileMigrationProvider, Migrator } from "kysely/migration";
 import pg from "pg";
+import { runCommandLine } from "../command-line.js";
 
 const migrationFolder = path.join(import.meta.dirname, "migrations");
 
@@ -32,9 +33,4 @@ async function runFromCommandLine(): Promise<void> {
   await migrateToLatest(url);
 }
 
-if (import.meta.main) {
-  runFromCommandLine().catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
-}
+if (import.meta.main) runCommandLine(runFromCommandLine);

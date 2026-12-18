@@ -9,7 +9,7 @@ import { migrateToLatest } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import type { Database } from "../../src/db/schema.js";
 import { testClock } from "../../src/time/clock.js";
-import { startTestDatabase, type TestDatabase } from "../support/postgres.js";
+import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 let t: TestDatabase;
 
@@ -17,9 +17,7 @@ beforeAll(async () => {
   t = await startTestDatabase({ migrated: false });
 });
 
-afterAll(async () => {
-  await t.stop();
-});
+afterAll(() => stopTestDatabase(t));
 
 async function appWith(db: Kysely<Database>): Promise<FastifyInstance> {
   return buildApp({

@@ -31,3 +31,8 @@ export async function startTestDatabase(
     },
   };
 }
+
+export async function stopTestDatabase(started: TestDatabase | undefined): Promise<void> {
+  if (started === undefined) return;
+  await started.stop();
+}

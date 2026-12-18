@@ -162,6 +162,7 @@ export interface AppointmentTable {
 
 export interface AppointmentCancellationTable {
   appointment_id: string;
+  dealer_group_id: string;
   reason: string;
   cancelled_by_staff_id: string;
   cancelled_at: string;
@@ -184,7 +185,7 @@ export interface AppointmentDetailsCopyTable {
 export interface AppointmentVehicleCopyTable {
   appointment_id: string;
   position: number;
-  type: string;
+  type: VehicleIdentifierType;
   country: string | null;
   raw_value: string;
 }
@@ -201,6 +202,7 @@ export interface IdempotencyKeyTable {
 export interface AuditEntryTable {
   id: GeneratedAlways<string>;
   at: Generated<string>;
+  dealer_group_id: string;
   actor_staff_id: string;
   channel: string;
   request_id: string;

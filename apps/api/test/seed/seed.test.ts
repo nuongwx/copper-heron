@@ -18,7 +18,7 @@ import { resetDatabase } from "../../src/seed/reset.js";
 import { seed } from "../../src/seed/seed.js";
 import { createStaffDirectory } from "../../src/staff/staff-directory.js";
 import { testClock } from "../../src/time/clock.js";
-import { startTestDatabase, type TestDatabase } from "../support/postgres.js";
+import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 let t: TestDatabase;
 
@@ -29,9 +29,7 @@ beforeAll(async () => {
   t = await startTestDatabase();
 });
 
-afterAll(async () => {
-  await t.stop();
-});
+afterAll(() => stopTestDatabase(t));
 
 beforeEach(async () => {
   await resetDatabase(t.db);
@@ -231,16 +229,16 @@ describe("seed", () => {
         ends_at: "2026-12-21T12:00Z",
       },
       {
-        kind: "technician_absence",
-        dealership_id: RIVERSIDE_ID,
-        starts_at: "2026-12-21T13:00Z",
-        ends_at: "2026-12-21T17:00Z",
-      },
-      {
         kind: "closure",
         dealership_id: HILLTOP_ID,
         starts_at: "2026-12-22T00:00Z",
         ends_at: "2026-12-23T00:00Z",
+      },
+      {
+        kind: "technician_absence",
+        dealership_id: RIVERSIDE_ID,
+        starts_at: "2026-12-22T13:00Z",
+        ends_at: "2026-12-22T17:00Z",
       },
     ]);
   });
@@ -255,17 +253,55 @@ describe("seed", () => {
         ends_at: "2026-07-06T11:00Z",
       },
       {
-        kind: "technician_absence",
-        dealership_id: RIVERSIDE_ID,
-        starts_at: "2026-07-06T12:00Z",
-        ends_at: "2026-07-06T16:00Z",
-      },
-      {
         kind: "closure",
         dealership_id: HILLTOP_ID,
         starts_at: "2026-07-06T23:00Z",
         ends_at: "2026-07-07T23:00Z",
       },
+      {
+        kind: "technician_absence",
+        dealership_id: RIVERSIDE_ID,
+        starts_at: "2026-07-07T12:00Z",
+        ends_at: "2026-07-07T16:00Z",
+      },
+    ]);
+  });
+
+  it("Ben's absence falls inside one of his weekday shifts whatever day the seed runs", async () => {
+    const mondayMorning = Temporal.Instant.from("2026-12-14T10:00:00Z");
+    const placements: { seededOn: number; absentOn: number; insideShift: boolean }[] = [];
+    for (let day = 0; day < 7; day += 1) {
+      await resetDatabase(t.db);
+      const now = mondayMorning.add({ hours: 24 * day });
+      await seed(t.db, now);
+      const { rows } = await sql<{ absent_on: number; inside_shift: boolean }>`
+        select extract(isodow from b.starts_at at time zone 'Europe/London')::int as absent_on,
+          exists (
+            select 1 from technician_shift s
+            where s.technician_id = b.technician_id
+              and s.iso_weekday = extract(isodow from b.starts_at at time zone 'Europe/London')
+              and s.starts <= (b.starts_at at time zone 'Europe/London')::time
+              and s.ends >= (b.ends_at at time zone 'Europe/London')::time
+          ) as inside_shift
+        from blocked_time b
+        where b.id = ${SEED_IDS.blockedTimes.benAbsence}
+      `.execute(t.db);
+      const absence = rows.at(0);
+      if (absence === undefined) throw new Error("Ben's absence was not seeded");
+      placements.push({
+        seededOn: now.toZonedDateTimeISO("Europe/London").dayOfWeek,
+        absentOn: absence.absent_on,
+        insideShift: absence.inside_shift,
+      });
+    }
+    expect(placements).toEqual([
+      { seededOn: 1, absentOn: 2, insideShift: true },
+      { seededOn: 2, absentOn: 3, insideShift: true },
+      { seededOn: 3, absentOn: 4, insideShift: true },
+      { seededOn: 4, absentOn: 5, insideShift: true },
+      { seededOn: 5, absentOn: 2, insideShift: true },
+      { seededOn: 6, absentOn: 2, insideShift: true },
+      { seededOn: 7, absentOn: 2, insideShift: true },
     ]);
   });
 });

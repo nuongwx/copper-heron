@@ -17,14 +17,16 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create table audit_entry (
       id bigint generated always as identity primary key,
       at timestamptz not null default now(),
-      actor_staff_id uuid not null references staff_member (id),
+      dealer_group_id uuid not null references dealer_group (id),
+      actor_staff_id uuid not null,
       channel text not null,
       request_id text not null,
       entity_type text not null,
       entity_id uuid not null,
       action text not null,
       changes jsonb not null,
-      customer_ids uuid[] not null default '{}'
+      customer_ids uuid[] not null default '{}',
+      foreign key (dealer_group_id, actor_staff_id) references staff_member (dealer_group_id, id)
     )
   `.execute(db);
 

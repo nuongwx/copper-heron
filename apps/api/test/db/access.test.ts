@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "../../src/db/pool.js";
 import { isBusyError } from "../../src/http/busy.js";
 import { currentTimings, runWithTimings } from "../../src/http/timing-context.js";
-import { startTestDatabase, type TestDatabase } from "../support/postgres.js";
+import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 let t: TestDatabase;
 
@@ -11,9 +11,7 @@ beforeAll(async () => {
   t = await startTestDatabase();
 });
 
-afterAll(async () => {
-  await t.stop();
-});
+afterAll(() => stopTestDatabase(t));
 
 describe("database access", () => {
   it("every query adds to the request's database time", async () => {

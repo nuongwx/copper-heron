@@ -17,8 +17,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       name text not null,
       time_zone text not null,
       country_code char(2) not null,
-      slot_minutes int not null default 15,
-      horizon_days int not null default 60,
+      slot_minutes int not null default 15 check (slot_minutes > 0),
+      horizon_days int not null default 60 check (horizon_days > 0),
       unique (dealer_group_id, id)
     )
   `.execute(db);
@@ -77,6 +77,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       skill_id uuid not null references skill (id),
       valid_from date not null,
       valid_to date null,
+      check (valid_to is null or valid_to >= valid_from),
       primary key (technician_id, skill_id, valid_from)
     )
   `.execute(db);
