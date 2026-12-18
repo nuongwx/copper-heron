@@ -1,0 +1,29 @@
+{
+  "name": "@app/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "DEV_STAND_IN_AUTH=true SERVER_TIMING=true REQUEST_HASH_SECRET=dev-only-secret DATABASE_URL=postgres://app:app@localhost:5432/app MIGRATION_DATABASE_URL=postgres://migrator:migrator@localhost:5432/app LOG_LEVEL=debug tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@app/contract": "workspace:*",
+    "@fastify/swagger": "9.10.0",
+    "@fastify/swagger-ui": "6.1.5",
+    "@opentelemetry/api": "1.10.0",
+    "fastify": "5.12.10",
+    "fastify-type-provider-zod": "7.0.0",
+    "kysely": "0.29.9",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "tsx": "4.23.16"
+  }
+}

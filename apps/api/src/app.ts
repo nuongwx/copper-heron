@@ -1,0 +1,70 @@
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
+import Fastify, { type FastifyInstance } from "fastify";
+import {
+  jsonSchemaTransform,
+  serializerCompiler,
+  validatorCompiler,
+} from "fastify-type-provider-zod";
+import type { Kysely } from "kysely";
+import type { DestinationStream } from "pino";
+import type { Config } from "./config.js";
+import type { Database } from "./db/schema.js";
+import { registerProblemHandlers, serializeError } from "./http/error-handler.js";
+import { genReqId } from "./http/request-id.js";
+import { registerServerTiming } from "./http/server-timing.js";
+import { registerStandInStaff, type StaffDirectory } from "./http/stand-in-staff.js";
+import { registerHealthRoutes } from "./routes/health.js";
+import type { Clock } from "./time/clock.js";
+
+export interface AppDeps {
+  config: Config;
+  db: Kysely<Database> | null;
+  clock: Clock;
+  random: () => number;
+  staffDirectory: StaffDirectory;
+  logStream?: DestinationStream;
+}
+
+const BODY_LIMIT_BYTES = 16 * 1024;
+
+export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
+  const { config } = deps;
+  const app = Fastify({
+    bodyLimit: BODY_LIMIT_BYTES,
+    genReqId,
+    logger: {
+      level: config.logLevel,
+      stream: deps.logStream,
+      serializers: { err: serializeError },
+      redact: [
+        "req.headers.cookie",
+        "req.headers.authorization",
+        "req.body.contact",
+        "req.body.vehicle",
+        "res.body",
+      ],
+    },
+  });
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  app.addHook("onRequest", (request, reply, done) => {
+    reply.header("x-request-id", request.id);
+    done();
+  });
+  registerServerTiming(app, config.serverTiming);
+  registerStandInStaff(app, deps.staffDirectory, config.devStandInAuth);
+  registerProblemHandlers(app, deps.random);
+
+  await app.register(swagger, {
+    openapi: { info: { title: "Booking scheduler API", version: "0.0.0" } },
+    transform: jsonSchemaTransform,
+  });
+  await app.register(swaggerUi, { routePrefix: "/docs" });
+
+  registerHealthRoutes(app, deps.db);
+
+  return app;
+}
