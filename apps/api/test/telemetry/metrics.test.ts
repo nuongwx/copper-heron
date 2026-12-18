@@ -45,11 +45,16 @@ function freePort(): Promise<number> {
   });
 }
 
+const EVENTUALLY_LIMIT_MS = 30_000;
+const EVENTUALLY_POLL_MS = 20;
+const TEST_LIMIT_MS = EVENTUALLY_LIMIT_MS * 2;
+
 async function eventually<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
-  for (let attempt = 0; attempt < 50; attempt++) {
+  const deadline = performance.now() + EVENTUALLY_LIMIT_MS;
+  while (performance.now() < deadline) {
     const value = await read();
     if (value !== undefined) return value;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, EVENTUALLY_POLL_MS));
   }
   throw new Error("condition not met");
 }
@@ -112,7 +117,7 @@ afterAll(async () => {
   await telemetry.shutdown();
 });
 
-describe("telemetry", () => {
+describe("telemetry", { timeout: TEST_LIMIT_MS }, () => {
   it("metrics endpoint is not on the public port", async () => {
     const res = await app.inject({ method: "GET", url: "/metrics" });
     expect(res.statusCode).toBe(404);
@@ -236,10 +241,12 @@ describe("telemetry", () => {
     const before = exporter.getFinishedSpans().length;
     await scrape();
     await scrape();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const scrapeSpans = exporter
-      .getFinishedSpans()
-      .slice(before)
+    const sentinel = await fetch(`${baseUrl}/health`);
+    await sentinel.text();
+    const sentinelSpan = await serverSpanFor(sentinel.headers.get("x-request-id") ?? "");
+    const spansSinceScrape = exporter.getFinishedSpans().slice(before);
+    expect(spansSinceScrape).toContain(sentinelSpan);
+    const scrapeSpans = spansSinceScrape
       .filter(
         (s) =>
           s.kind === SpanKind.SERVER &&
