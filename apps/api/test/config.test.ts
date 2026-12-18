@@ -27,6 +27,7 @@ describe("loadConfig", () => {
       candidateCap: 24,
       dbPoolMax: 20,
       dbConnectTimeoutMs: 2000,
+      telemetryShutdownTimeoutMs: 2000,
     });
   });
 

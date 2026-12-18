@@ -25,6 +25,7 @@ const EnvSchema = z.object({
   CANDIDATE_CAP: z.coerce.number().int().positive().default(24),
   DB_POOL_MAX: z.coerce.number().int().positive().default(20),
   DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().default(2000),
+  TELEMETRY_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(2000),
   REQUEST_HASH_SECRET: z.string().min(1),
   LOG_LEVEL: z.string().default("info"),
 });
@@ -42,6 +43,7 @@ export interface Config {
   candidateCap: number;
   dbPoolMax: number;
   dbConnectTimeoutMs: number;
+  telemetryShutdownTimeoutMs: number;
   requestHashSecret: string;
   logLevel: string;
 }
@@ -69,6 +71,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     candidateCap: e.CANDIDATE_CAP,
     dbPoolMax: e.DB_POOL_MAX,
     dbConnectTimeoutMs: e.DB_CONNECT_TIMEOUT_MS,
+    telemetryShutdownTimeoutMs: e.TELEMETRY_SHUTDOWN_TIMEOUT_MS,
     requestHashSecret: e.REQUEST_HASH_SECRET,
     logLevel: e.LOG_LEVEL,
   };

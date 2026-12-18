@@ -135,6 +135,17 @@ describe("api skeleton", () => {
     expect(logs.lines.join("\n")).not.toContain("Riley");
   });
 
+  it("request logs carry no client address", async () => {
+    const { app, logs } = await make();
+    await app.ready();
+    await app.inject({ method: "GET", url: "/health", remoteAddress: "203.0.113.7" });
+    const text = logs.lines.join("\n");
+    expect(text).toContain("incoming request");
+    expect(text).not.toContain("203.0.113.7");
+    expect(text).not.toContain("remoteAddress");
+    expect(text).not.toContain("remotePort");
+  });
+
   it("request id is a trace-shaped id and incoming header is ignored", async () => {
     const { app } = await make();
     await app.ready();

@@ -12,6 +12,7 @@ import type { Config } from "./config.js";
 import type { Database } from "./db/schema.js";
 import { registerProblemHandlers, serializeError } from "./http/error-handler.js";
 import { genReqId } from "./http/request-id.js";
+import { serializeRequest } from "./http/request-log.js";
 import { registerServerTiming } from "./http/server-timing.js";
 import { registerStandInStaff, type StaffDirectory } from "./http/stand-in-staff.js";
 import { registerHealthRoutes } from "./routes/health.js";
@@ -36,7 +37,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     logger: {
       level: config.logLevel,
       stream: deps.logStream,
-      serializers: { err: serializeError },
+      serializers: { req: serializeRequest, err: serializeError },
       redact: [
         "req.headers.cookie",
         "req.headers.authorization",
