@@ -20,7 +20,9 @@ import { genReqId } from "./http/request-id.js";
 import { serializeRequest } from "./http/request-log.js";
 import { registerServerTiming } from "./http/server-timing.js";
 import { registerStandInStaff, type StaffDirectory } from "./http/stand-in-staff.js";
+import { registerAvailabilityRoutes } from "./routes/availability.js";
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerReferenceRoutes } from "./routes/reference.js";
 import type { Clock } from "./time/clock.js";
 
 export interface AppDeps {
@@ -72,6 +74,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(swaggerUi, { routePrefix: "/docs" });
 
   registerHealthRoutes(app, deps.db);
+
+  const { db } = deps;
+  if (db !== null) {
+    await app.register(
+      (api, _opts, done) => {
+        registerReferenceRoutes(api, db);
+        registerAvailabilityRoutes(api, db, deps.clock);
+        done();
+      },
+      { prefix: "/api" },
+    );
+  }
 
   return app;
 }
