@@ -223,6 +223,26 @@ export function inputByLabel(label: string): HTMLInputElement {
   return element;
 }
 
+export function errorOf(input: HTMLElement): HTMLElement | null {
+  const ids = input.getAttribute("aria-describedby")?.split(" ") ?? [];
+  const described = ids
+    .map((id) => document.getElementById(id))
+    .filter((element) => element?.classList.contains("field-error"));
+  return described.at(0) ?? null;
+}
+
+export function expectInlineError(input: HTMLInputElement, text: string): void {
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  const error = errorOf(input);
+  expect(error?.textContent).toContain(text);
+  expect(input.closest(".field")?.contains(error ?? null)).toBe(true);
+}
+
+export function expectNoInlineError(input: HTMLInputElement): void {
+  expect(input.getAttribute("aria-invalid")).toBeNull();
+  expect(errorOf(input)).toBeNull();
+}
+
 export async function fillValidBooking(time = "09:30"): Promise<void> {
   await screen.findByRole("option", { name: "Wheel alignment" });
   fireEvent.change(screen.getByLabelText("Service type"), { target: { value: ALIGNMENT.id } });

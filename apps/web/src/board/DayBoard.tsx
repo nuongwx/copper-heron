@@ -16,6 +16,7 @@ import {
   refreshBookings,
   serviceTypesQuery,
 } from "../api/queries.js";
+import { DATE_PLACEHOLDER, dateProblemOf } from "../time/local-input.js";
 import { clockAt, clockOf, datePartOf, localRange, minutesOf } from "../time/local-values.js";
 
 type Axis = "bay" | "technician";
@@ -348,6 +349,9 @@ export function DayBoard({
   const axisName = useId();
   const dealershipFieldId = useId();
   const dateFieldId = useId();
+  const dateErrorId = useId();
+  const [checkingDate, setCheckingDate] = useState(false);
+  const dateProblem = checkingDate ? dateProblemOf(date) : undefined;
 
   const serviceNameOf = (id: string) =>
     serviceTypes.data?.find((serviceType) => serviceType.id === id)?.name ?? "Service type";
@@ -375,12 +379,28 @@ export function DayBoard({
           <label htmlFor={dateFieldId}>Board date</label>
           <input
             id={dateFieldId}
-            type="date"
+            type="text"
+            className="local-date"
+            placeholder={DATE_PLACEHOLDER}
+            autoComplete="off"
+            spellCheck={false}
             value={date}
             onChange={(event) => {
-              onDateChange(event.target.value);
+              const typed = event.target.value;
+              onDateChange(typed);
+              if (dateProblemOf(typed) === undefined) setCheckingDate(false);
             }}
+            onBlur={() => {
+              if (date !== "") setCheckingDate(true);
+            }}
+            aria-invalid={dateProblem === undefined ? undefined : true}
+            aria-describedby={dateProblem === undefined ? undefined : dateErrorId}
           />
+          {dateProblem !== undefined && (
+            <p id={dateErrorId} className="field-error">
+              {dateProblem}
+            </p>
+          )}
         </div>
       </div>
       <fieldset className="axis-toggle">

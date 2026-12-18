@@ -22,6 +22,12 @@ import {
 } from "../api/queries.js";
 import { SEEDED_STAFF } from "../staff/seeded-staff.js";
 import { staffStore, useSelectedStaffId } from "../staff/staff-store.js";
+import {
+  DATE_PLACEHOLDER,
+  dateProblemOf,
+  TIME_PLACEHOLDER,
+  timeProblemOf,
+} from "../time/local-input.js";
 import { clockOf, datePartOf, localRange } from "../time/local-values.js";
 import { Alternatives, refusalText, type Alternative } from "./Alternatives.js";
 import { useIdempotencyKey } from "./use-idempotency-key.js";
@@ -91,6 +97,8 @@ interface BookingFormState {
 
 type FieldErrors = Partial<Record<string, string>>;
 
+type TypedKey = "date" | "time";
+
 type Notice =
   | { kind: "invalid"; message: string; unplaced: string[] }
   | { kind: "unconfirmed" }
@@ -113,6 +121,8 @@ interface FocusRequest {
 }
 
 const fieldKeys = new Set([
+  "date",
+  "time",
   "serviceTypeId",
   "localStart",
   "contact",
@@ -184,8 +194,16 @@ function pathKey(path: readonly PropertyKey[]): string {
     .join("");
 }
 
+function typedProblemsOf(state: BookingFormState): { key: TypedKey; message: string }[] {
+  const problems: { key: TypedKey; message: string }[] = [];
+  const dateProblem = dateProblemOf(state.date);
+  const timeProblem = timeProblemOf(state.time);
+  if (dateProblem !== undefined) problems.push({ key: "date", message: dateProblem });
+  if (timeProblem !== undefined) problems.push({ key: "time", message: timeProblem });
+  return problems;
+}
+
 function clientMessageOf(issue: z.core.$ZodIssue, key: string): string {
-  if (key === "localStart") return "Pick a date and a start time.";
   if (key === "serviceTypeId") return "Pick a service type.";
   if (issue.code === "too_small" && issue.origin === "string") return "Required.";
   return issue.message;
@@ -378,13 +396,29 @@ export function BookingForm({
 
   const idOf = (key: string) => `${baseId}-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
   const errorIdOf = (key: string) => `${idOf(key)}-error`;
-  const invalidProps = (key: string) =>
-    fieldErrors[key] === undefined
+  const invalidProps = (...keys: string[]) => {
+    const marked = keys.filter((key) => fieldErrors[key] !== undefined);
+    return marked.length === 0
       ? {}
-      : { "aria-invalid": true, "aria-describedby": errorIdOf(key) };
+      : { "aria-invalid": true, "aria-describedby": marked.map(errorIdOf).join(" ") };
+  };
 
   function update(change: Partial<Draft>): void {
     setDraft((current) => ({ ...current, ...change }));
+  }
+
+  function markTyped(key: TypedKey, problem: string | undefined): void {
+    setFieldErrors((current) => ({ ...current, [key]: problem }));
+  }
+
+  function changeDate(typed: string): void {
+    onDateChange(typed);
+    if (fieldErrors.date !== undefined) markTyped("date", dateProblemOf(typed));
+  }
+
+  function changeTime(typed: string): void {
+    update({ time: typed });
+    if (fieldErrors.time !== undefined) markTyped("time", timeProblemOf(typed));
   }
 
   function updateIdentifier(rowId: number, change: Partial<IdentifierDraft>): void {
@@ -417,13 +451,19 @@ export function BookingForm({
 
   async function send(state: BookingFormState): Promise<void> {
     if (stage.current !== "open") return;
+    const typedProblems = typedProblemsOf(state);
     const parsed = CreateAppointmentRequest.safeParse(requestCandidateOf(state));
-    if (!parsed.success) {
+    if (!parsed.success || typedProblems.length > 0) {
+      const requestProblems = parsed.success
+        ? []
+        : parsed.error.issues
+            .map((issue) => {
+              const key = pathKey(issue.path);
+              return { key, message: clientMessageOf(issue, key) };
+            })
+            .filter((problem) => problem.key !== "localStart");
       const outcome = invalidOutcome(
-        parsed.error.issues.map((issue) => {
-          const key = pathKey(issue.path);
-          return { key, message: clientMessageOf(issue, key) };
-        }),
+        [...typedProblems, ...requestProblems],
         "Check the marked fields.",
       );
       setFieldErrors(outcome.errors);
@@ -597,28 +637,43 @@ export function BookingForm({
             <label htmlFor={idOf("date")}>Date</label>
             <input
               id={idOf("date")}
-              type="date"
+              type="text"
+              className="local-date"
+              placeholder={DATE_PLACEHOLDER}
+              autoComplete="off"
+              spellCheck={false}
               value={date}
               disabled={locked}
               onChange={(event) => {
-                onDateChange(event.target.value);
+                changeDate(event.target.value);
               }}
-              {...invalidProps("localStart")}
+              onBlur={() => {
+                if (date !== "") markTyped("date", dateProblemOf(date));
+              }}
+              {...invalidProps("date", "localStart")}
             />
+            <FieldError id={errorIdOf("date")} message={fieldErrors.date} />
           </div>
           <div className="field">
             <label htmlFor={idOf("time")}>Start time</label>
             <input
               id={idOf("time")}
-              type="time"
-              step={60}
+              type="text"
+              className="local-time"
+              placeholder={TIME_PLACEHOLDER}
+              autoComplete="off"
+              spellCheck={false}
               value={draft.time}
               disabled={locked}
               onChange={(event) => {
-                update({ time: event.target.value });
+                changeTime(event.target.value);
               }}
-              {...invalidProps("localStart")}
+              onBlur={() => {
+                if (draft.time !== "") markTyped("time", timeProblemOf(draft.time));
+              }}
+              {...invalidProps("time", "localStart")}
             />
+            <FieldError id={errorIdOf("time")} message={fieldErrors.time} />
           </div>
         </div>
         <FieldError id={errorIdOf("localStart")} message={fieldErrors.localStart} />
@@ -647,7 +702,7 @@ export function BookingForm({
                     title={`${String(start.capacity)} free`}
                     disabled={locked}
                     onClick={() => {
-                      update({ time: start.localTime });
+                      changeTime(start.localTime);
                     }}
                   >
                     {start.localTime}

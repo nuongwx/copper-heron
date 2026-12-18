@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { inspectorStore } from "../src/debug/inspector-store.js";
@@ -8,6 +8,8 @@ import {
   BAYS,
   BOOKING_DATE,
   createFakeApi,
+  expectInlineError,
+  expectNoInlineError,
   fillValidBooking,
   HILLTOP,
   inputByLabel,
@@ -96,6 +98,29 @@ test("default date is today in the dealership zone", async () => {
   expect(api.boardDates).not.toContain("2027-07-13");
   expect(inputByLabel("Date").value).toBe("2027-07-14");
   expect(await within(board()).findByText(/2027-07-14/)).toBeTruthy();
+});
+
+test("the board date is typed as YYYY-MM-DD and an invalid entry is marked without loading", async () => {
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  const boardDate = inputByLabel("Board date");
+  expect(boardDate.type).toBe("text");
+  expect(boardDate.placeholder).toBe("YYYY-MM-DD");
+  const boardGetsBefore = api.boardDates.length;
+
+  fireEvent.change(boardDate, { target: { value: "07/15/2027" } });
+  fireEvent.blur(boardDate);
+
+  expectInlineError(boardDate, "YYYY-MM-DD");
+  await delay(20);
+  expect(api.boardDates.length).toBe(boardGetsBefore);
+
+  fireEvent.change(boardDate, { target: { value: "2027-07-15" } });
+
+  expectNoInlineError(boardDate);
+  await waitFor(() => {
+    expect(api.boardDates.at(-1)).toBe("2027-07-15");
+  });
 });
 
 test("default date is computed once per dealership selection", async () => {

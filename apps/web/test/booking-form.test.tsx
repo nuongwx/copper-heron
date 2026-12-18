@@ -13,6 +13,8 @@ import {
   BOOKING_DATE,
   createFakeApi,
   expectedBody,
+  expectInlineError,
+  expectNoInlineError,
   fillValidBooking,
   formControls,
   HILLTOP,
@@ -469,6 +471,101 @@ test("a free start fills the time", async () => {
   fireEvent.click(await within(picks).findByRole("button", { name: "10:00" }));
 
   expect(inputByLabel("Start time").value).toBe("10:00");
+});
+
+test("date and start time are typed as YYYY-MM-DD and 24-hour HH:mm", async () => {
+  renderApp();
+  await screen.findByRole("option", { name: "Wheel alignment" });
+
+  expect(inputByLabel("Date").type).toBe("text");
+  expect(inputByLabel("Date").placeholder).toBe("YYYY-MM-DD");
+  expect(inputByLabel("Start time").type).toBe("text");
+  expect(inputByLabel("Start time").placeholder).toBe("HH:mm");
+});
+
+test.each(["12/21/2027", "2027-02-30", "2027-7-14", "2027-07-14T09:30", ""])(
+  "an invalid date %j shows an inline error and sends nothing",
+  async (typed) => {
+    server.use(answerInOrder([]));
+    renderApp();
+    await fillValidBooking();
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: typed } });
+
+    submitBooking();
+
+    expect((await bookingAnnouncement()).textContent).toContain("Check the marked fields.");
+    expectInlineError(inputByLabel("Date"), "YYYY-MM-DD");
+    expectNoInlineError(inputByLabel("Start time"));
+    await delay(20);
+    expect(api.bookings).toHaveLength(0);
+  },
+);
+
+test.each(["9:30 AM", "09:30 PM", "25:00", "09:30:00", "9:30", "0930", ""])(
+  "an invalid start time %j shows an inline error and sends nothing",
+  async (typed) => {
+    server.use(answerInOrder([]));
+    renderApp();
+    await fillValidBooking();
+    fireEvent.change(screen.getByLabelText("Start time"), { target: { value: typed } });
+
+    submitBooking();
+
+    expect((await bookingAnnouncement()).textContent).toContain("Check the marked fields.");
+    expectInlineError(inputByLabel("Start time"), "HH:mm");
+    expectNoInlineError(inputByLabel("Date"));
+    await delay(20);
+    expect(api.bookings).toHaveLength(0);
+  },
+);
+
+test("leaving a date or time field with an invalid entry marks it until it is corrected", async () => {
+  renderApp();
+  await fillValidBooking();
+  const date = inputByLabel("Date");
+  const time = inputByLabel("Start time");
+
+  fireEvent.change(date, { target: { value: "14/07/2027" } });
+  fireEvent.blur(date);
+  fireEvent.change(time, { target: { value: "2:30 PM" } });
+  fireEvent.blur(time);
+
+  expectInlineError(date, "YYYY-MM-DD");
+  expectInlineError(time, "HH:mm");
+
+  fireEvent.change(date, { target: { value: BOOKING_DATE } });
+  fireEvent.change(time, { target: { value: "14:30" } });
+
+  expectNoInlineError(date);
+  expectNoInlineError(time);
+});
+
+test("a typed date and 24-hour time submit the same body as before", async () => {
+  server.use(
+    answerInOrder([created(appointmentAt(`${BOOKING_DATE}T14:05`, `${BOOKING_DATE}T14:50`))]),
+  );
+  renderApp();
+  await fillValidBooking("14:05");
+
+  submitBooking();
+
+  await screen.findByRole("group", { name: "Booking made" });
+  expect(api.bookings).toHaveLength(1);
+  expect(api.bookings[0].body).toEqual(expectedBody("14:05"));
+});
+
+test("a free start fills HH:mm into the start box and clears its error", async () => {
+  renderApp();
+  await fillValidBooking("9.30");
+  const time = inputByLabel("Start time");
+  fireEvent.blur(time);
+  expectInlineError(time, "HH:mm");
+  const picks = await screen.findByRole("group", { name: "Free starts" });
+
+  fireEvent.click(await within(picks).findByRole("button", { name: "10:00" }));
+
+  expect(time.value).toBe("10:00");
+  expectNoInlineError(time);
 });
 
 test("alternatives are withdrawn once the form changes", async () => {
