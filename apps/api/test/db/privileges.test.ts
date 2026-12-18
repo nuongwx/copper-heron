@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { migrateToLatest } from "../../src/db/migrate.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 let t: TestDatabase;
@@ -128,6 +129,47 @@ describe("the app database user", () => {
     expect(
       await t.app.db.selectFrom("audit_entry").select("id").where("id", "=", entry.id).execute(),
     ).toEqual([{ id: entry.id }]);
+  });
+
+  describe.each([
+    {
+      table: "kysely_migration",
+      insert: sql`insert into kysely_migration (name, timestamp) values ('intruder', 'now')`,
+      update: sql`update kysely_migration set timestamp = timestamp`,
+      deleteAll: sql`delete from kysely_migration`,
+      truncate: sql`truncate table kysely_migration`,
+      selectAll: sql`select * from kysely_migration`,
+    },
+    {
+      table: "kysely_migration_lock",
+      insert: sql`insert into kysely_migration_lock (id, is_locked) values ('intruder', 0)`,
+      update: sql`update kysely_migration_lock set is_locked = 1`,
+      deleteAll: sql`delete from kysely_migration_lock`,
+      truncate: sql`truncate table kysely_migration_lock`,
+      selectAll: sql`select * from kysely_migration_lock`,
+    },
+  ])("on the migration table $table", ({ insert, update, deleteAll, truncate, selectAll }) => {
+    it.each([
+      ["insert", insert],
+      ["update", update],
+      ["delete", deleteAll],
+      ["truncate", truncate],
+    ])("is refused %s", async (_action, statement) => {
+      expect(await failureOf(statement.execute(t.app.db))).toMatchObject(refused);
+    });
+
+    it("can read every row the owner sees", async () => {
+      const asOwner = await selectAll.execute(t.owner.db);
+      expect(asOwner.rows.length).toBeGreaterThan(0);
+      expect((await selectAll.execute(t.app.db)).rows).toEqual(asOwner.rows);
+    });
+
+    it("stays refused insert and update after a later migrate run", async () => {
+      await migrateToLatest(t.owner.url);
+      expect(await failureOf(insert.execute(t.app.db))).toMatchObject(refused);
+      expect(await failureOf(update.execute(t.app.db))).toMatchObject(refused);
+      expect((await selectAll.execute(t.app.db)).rows.length).toBeGreaterThan(0);
+    });
   });
 
   it("gets the same rights on a table the owner creates later", async () => {
