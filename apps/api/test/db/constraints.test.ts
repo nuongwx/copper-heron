@@ -11,6 +11,7 @@ const ids = {
   otherGroup: randomUUID(),
   dealership: randomUUID(),
   otherDealership: randomUUID(),
+  otherGroupDealership: randomUUID(),
   bayType: randomUUID(),
   skill: randomUUID(),
   serviceType: randomUUID(),
@@ -51,6 +52,13 @@ async function insertFixtures(): Promise<void> {
         name: "South",
         time_zone: "Europe/London",
         country_code: "GB",
+      },
+      {
+        id: ids.otherGroupDealership,
+        dealer_group_id: ids.otherGroup,
+        name: "East",
+        time_zone: "Asia/Ho_Chi_Minh",
+        country_code: "VN",
       },
     ])
     .execute();
@@ -251,5 +259,29 @@ describe("appointment constraints", () => {
         })
         .execute(),
     ).rejects.toMatchObject({ code: "23503" });
+  });
+});
+
+describe("staff dealership constraints", () => {
+  function link(dealerGroupId: string, dealershipId: string) {
+    return t.db
+      .insertInto("staff_dealership")
+      .values({ dealer_group_id: dealerGroupId, staff_id: ids.staff, dealership_id: dealershipId })
+      .execute();
+  }
+
+  it("a staff member links to a dealership of the same dealer group", async () => {
+    await expect(link(ids.group, ids.otherDealership)).resolves.toHaveLength(1);
+  });
+
+  it("linking a staff member to another group's dealership is refused", async () => {
+    await expect(link(ids.group, ids.otherGroupDealership)).rejects.toMatchObject({
+      code: "23503",
+      constraint: "staff_dealership_dealer_group_id_dealership_id_fkey",
+    });
+    await expect(link(ids.otherGroup, ids.otherGroupDealership)).rejects.toMatchObject({
+      code: "23503",
+      constraint: "staff_dealership_dealer_group_id_staff_id_fkey",
+    });
   });
 });

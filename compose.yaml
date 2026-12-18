@@ -15,7 +15,19 @@ services:
       timeout: 5s
       retries: 30
 
+  migrate:
+    image: booking-scheduler-api:local
+    pull_policy: never
+    command: ["sh", "-c", "node dist/db/migrate.js && node dist/seed/run.js"]
+    environment:
+      NODE_ENV: development
+      MIGRATION_DATABASE_URL: postgres://app:app@db:5432/app
+    depends_on:
+      db:
+        condition: service_healthy
+
   api:
+    image: booking-scheduler-api:local
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -37,6 +49,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       jaeger:
         condition: service_started
 

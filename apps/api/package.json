@@ -11,6 +11,8 @@
     "dev": "DEV_STAND_IN_AUTH=true SERVER_TIMING=true REQUEST_HASH_SECRET=dev-only-secret DATABASE_URL=postgres://app:app@127.0.0.1:55432/app MIGRATION_DATABASE_URL=postgres://app:app@127.0.0.1:55432/app LOG_LEVEL=debug tsx watch --import ./src/telemetry/preload.ts src/main.ts",
     "start": "node --import ./dist/telemetry/preload.js dist/main.js",
     "db:migrate": "MIGRATION_DATABASE_URL=postgres://app:app@127.0.0.1:55432/app tsx src/db/migrate.ts",
+    "db:seed": "MIGRATION_DATABASE_URL=postgres://app:app@127.0.0.1:55432/app tsx src/seed/run.ts",
+    "db:reset": "MIGRATION_DATABASE_URL=postgres://app:app@127.0.0.1:55432/app tsx src/seed/reset.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

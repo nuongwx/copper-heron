@@ -100,6 +100,7 @@ export interface StaffMemberTable {
 }
 
 export interface StaffDealershipTable {
+  dealer_group_id: string;
   staff_id: string;
   dealership_id: string;
 }

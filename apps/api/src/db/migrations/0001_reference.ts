@@ -135,15 +135,19 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create table staff_member (
       id uuid primary key default gen_random_uuid(),
       dealer_group_id uuid not null references dealer_group (id),
-      display_name text not null
+      display_name text not null,
+      unique (dealer_group_id, id)
     )
   `.execute(db);
 
   await sql`
     create table staff_dealership (
-      staff_id uuid not null references staff_member (id),
-      dealership_id uuid not null references dealership (id),
-      primary key (staff_id, dealership_id)
+      dealer_group_id uuid not null,
+      staff_id uuid not null,
+      dealership_id uuid not null,
+      primary key (staff_id, dealership_id),
+      foreign key (dealer_group_id, staff_id) references staff_member (dealer_group_id, id),
+      foreign key (dealer_group_id, dealership_id) references dealership (dealer_group_id, id)
     )
   `.execute(db);
 }

@@ -4,6 +4,7 @@ import { buildApp } from "./app.js";
 import { ConfigError, loadConfig, type Config } from "./config.js";
 import { createDb } from "./db/kysely.js";
 import { createPool } from "./db/pool.js";
+import { createStaffDirectory } from "./staff/staff-directory.js";
 import { registerPoolGauges } from "./telemetry/metrics.js";
 import { telemetry } from "./telemetry/preload.js";
 import { shutdownWithin } from "./telemetry/start.js";
@@ -52,12 +53,13 @@ async function main(): Promise<void> {
     connectionTimeoutMillis: config.dbConnectTimeoutMs,
   });
   registerPoolGauges(pool);
+  const db = createDb(pool);
   const app = await buildApp({
     config,
-    db: createDb(pool),
+    db,
     clock: systemClock,
     random: Math.random,
-    staffDirectory: { find: () => Promise.resolve(null) },
+    staffDirectory: createStaffDirectory(db),
   });
   pool.on("error", (err) => {
     app.log.error({ err }, "idle database connection failed");
