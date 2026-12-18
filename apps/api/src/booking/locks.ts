@@ -3,6 +3,7 @@ import { sql, type Kysely } from "kysely";
 import type { Database } from "../db/schema.js";
 import { recordLock } from "../http/timing-context.js";
 import { metrics, type LockName } from "../telemetry/metrics.js";
+import { withSpan } from "../telemetry/spans.js";
 import type { Deadline } from "./deadline.js";
 
 export type LockKey = [namespace: number, key: number];
@@ -50,6 +51,19 @@ export function identityLockKeys(args: {
   return keys.sort(byNamespaceThenKey);
 }
 
+export function waitForLock<T>(lock: LockName, wait: () => Promise<T>): Promise<T> {
+  return withSpan("booking.lock", { lock }, async () => {
+    const started = performance.now();
+    try {
+      return await wait();
+    } finally {
+      const waitedMs = performance.now() - started;
+      recordLock(waitedMs);
+      metrics.lockWaitSeconds.record(waitedMs / 1000, { lock });
+    }
+  });
+}
+
 async function takeAdvisoryLock(
   trx: Kysely<Database>,
   [namespace, key]: LockKey,
@@ -57,14 +71,9 @@ async function takeAdvisoryLock(
   lock: LockName,
 ): Promise<void> {
   await deadline.applyTo(trx);
-  const started = performance.now();
-  try {
-    await sql`select pg_advisory_xact_lock(${namespace}, ${key})`.execute(trx);
-  } finally {
-    const waitedMs = performance.now() - started;
-    recordLock(waitedMs);
-    metrics.lockWaitSeconds.record(waitedMs / 1000, { lock });
-  }
+  await waitForLock(lock, () =>
+    sql`select pg_advisory_xact_lock(${namespace}, ${key})`.execute(trx),
+  );
 }
 
 export async function takeIdentityLocks(

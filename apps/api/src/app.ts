@@ -20,6 +20,7 @@ import { genReqId } from "./http/request-id.js";
 import { serializeRequest } from "./http/request-log.js";
 import { registerServerTiming } from "./http/server-timing.js";
 import { registerStandInStaff, type StaffDirectory } from "./http/stand-in-staff.js";
+import { registerAppointmentRoutes } from "./routes/appointments.js";
 import { registerAvailabilityRoutes } from "./routes/availability.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerReferenceRoutes } from "./routes/reference.js";
@@ -81,6 +82,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       (api, _opts, done) => {
         registerReferenceRoutes(api, db);
         registerAvailabilityRoutes(api, db, deps.clock);
+        registerAppointmentRoutes(api, { db, clock: deps.clock, config, random: deps.random });
         done();
       },
       { prefix: "/api" },
