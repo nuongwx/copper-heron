@@ -35,7 +35,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNCONFIRMED = "We could not confirm this booking. Check the board before booking again.";
 const RESENDING = "No answer yet. Sending the same booking once more, retrying as Riley…";
 const [RILEY, SAM] = SEEDED_STAFF;
-const RESEND_WINDOW_MS = 400;
+const BOOKING_WINDOW_MS = 3_000;
 
 const server = setupServer();
 let api: FakeApi = createFakeApi();
@@ -262,7 +262,7 @@ test("timeout resends once with the same key", async () => {
       created(),
     ]),
   );
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
 
   submitBooking();
@@ -275,7 +275,7 @@ test("timeout resends once with the same key", async () => {
 
 test("second failure returns to the form and refreshes the board", async () => {
   server.use(answerInOrder([networkError(), networkError()]));
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
   await waitFor(() => {
     expect(api.boardDates.at(-1)).toBe(BOOKING_DATE);
@@ -310,7 +310,7 @@ test("network error and 503 keep the key", async () => {
       created(),
     ]),
   );
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
 
   submitBooking();
@@ -627,7 +627,7 @@ test("after Book the outcome scrolls into view and takes focus", async () => {
 test("inputs and button stay disabled through the automatic resend", async () => {
   const resend = heldAnswer();
   server.use(answerInOrder([noAnswer(), resend.respond]));
-  renderApp(RESEND_WINDOW_MS);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
 
   submitBooking();
@@ -651,7 +651,7 @@ test("inputs and button stay disabled through the automatic resend", async () =>
 test("staff picker is locked while a booking is in flight, the resend included", async () => {
   const resend = heldAnswer();
   server.use(answerInOrder([noAnswer(), resend.respond]));
-  renderApp(RESEND_WINDOW_MS);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
   expect(staffPicker().disabled).toBe(false);
 
@@ -683,7 +683,7 @@ test("the automatic resend carries the staff member the booking started under", 
       created(),
     ]),
   );
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
 
   submitBooking();
@@ -695,7 +695,7 @@ test("the automatic resend carries the staff member the booking started under", 
 
 test("switching staff keeps the form, a kept key and a shown booking", async () => {
   server.use(answerInOrder([networkError(), networkError(), created()]));
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
   submitBooking();
   await waitFor(async () => {
@@ -796,7 +796,7 @@ test("a kept key is resent with the staff member it was first sent with", async 
       () => problemResponse(409, "SLOT_UNAVAILABLE", { reason: "taken" }),
     ]),
   );
-  renderApp(RESEND_WINDOW_MS);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
   submitBooking();
   await waitFor(async () => {
@@ -828,7 +828,7 @@ test("a kept key is resent with the staff member it was first sent with", async 
 test("the automatic resend names the staff member it is sent as", async () => {
   const resend = heldAnswer();
   server.use(answerInOrder([noAnswer(), resend.respond]));
-  renderApp(RESEND_WINDOW_MS);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
 
   submitBooking();
@@ -848,7 +848,7 @@ test("a hint names who a kept key will be retried as once the picker differs", a
   server.use(answerInOrder([networkError(), networkError()]));
   const hint =
     "The unconfirmed earlier attempt will be retried as Riley. Change the form to start a new booking as Sam.";
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
   submitBooking();
   await waitFor(async () => {
@@ -883,7 +883,7 @@ test("the retry hint goes once the kept key gets a final answer", async () => {
   );
   const hint =
     "The unconfirmed earlier attempt will be retried as Riley. Change the form to start a new booking as Sam.";
-  renderApp(50);
+  renderApp(BOOKING_WINDOW_MS);
   await fillValidBooking();
   submitBooking();
   await waitFor(async () => {
