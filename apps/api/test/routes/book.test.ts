@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
+import type { CreateAppointmentRequest } from "@app/contract";
 import { Writable } from "node:stream";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { Kysely, PostgresDialect, sql, type CompiledQuery } from "kysely";
+import {
+  InsertQueryNode,
+  Kysely,
+  PostgresDialect,
+  sql,
+  type CompiledQuery,
+  type KyselyPlugin,
+} from "kysely";
 import type pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
@@ -695,6 +703,147 @@ describe("POST /api/appointments", () => {
   });
 });
 
+async function holdUncommittedAppointment(args: {
+  dealershipId: string;
+  serviceTypeId: string;
+  bayId: string;
+  technicianId: string;
+  vehicleId?: string;
+  startsAt: string;
+  endsAt: string;
+}): Promise<pg.PoolClient> {
+  const client = await t.owner.pool.connect();
+  await client.query("begin");
+  let vehicleId = args.vehicleId;
+  if (vehicleId === undefined) {
+    vehicleId = randomUUID();
+    await client.query("insert into vehicle (id, dealer_group_id) values ($1, $2)", [
+      vehicleId,
+      NORTHFIELD,
+    ]);
+  }
+  await client.query(
+    `insert into appointment (dealer_group_id, dealership_id, service_type_id, vehicle_id, bay_id,
+       technician_id, local_start, time_zone, starts_at, ends_at, status, channel, created_by_staff_id)
+     values ($1, $2, $3, $4, $5, $6, $7, 'Europe/London', $8, $9, 'confirmed', 'staff', $10)`,
+    [
+      NORTHFIELD,
+      args.dealershipId,
+      args.serviceTypeId,
+      vehicleId,
+      args.bayId,
+      args.technicianId,
+      args.startsAt.slice(0, 16),
+      args.startsAt,
+      args.endsAt,
+      RILEY_ID,
+    ],
+  );
+  return client;
+}
+
+async function finish(client: pg.PoolClient, command: "commit" | "rollback"): Promise<void> {
+  await client.query(command);
+  client.release();
+}
+
+describe("candidate inserts", () => {
+  it("a slow statement after the dealership lock answers 503 within the deadline", async () => {
+    const deadlineMs = 2500;
+    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: String(deadlineMs) });
+    const blocker = await holdUncommittedAppointment({
+      dealershipId: RIVERSIDE_ID,
+      serviceTypeId: ids.serviceTypes.alignment,
+      bayId: ids.bays.riversideAlignment1,
+      technicianId: ids.technicians.ana,
+      startsAt: `${WEDNESDAY}T10:00:00Z`,
+      endsAt: `${WEDNESDAY}T11:00:00Z`,
+    });
+    const lockKey = dealershipLockKey(RIVERSIDE_ID);
+    const held = await holdAdvisoryLock(lockKey);
+    let released = false;
+    try {
+      const started = performance.now();
+      const pending = post(
+        request({ serviceTypeId: ids.serviceTypes.alignment }),
+        randomUUID(),
+        RILEY_ID,
+        cappedApp,
+      );
+      await waitUntilAdvisoryWait(lockKey[1]);
+      await sleep(1500 - (performance.now() - started));
+      await held.release();
+      released = true;
+      const res = await pending;
+      const elapsed = performance.now() - started;
+      expect(res.statusCode).toBe(503);
+      expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
+      expect(elapsed).toBeLessThan(deadlineMs + 400);
+    } finally {
+      if (!released) await held.release();
+      await finish(blocker, "rollback");
+    }
+  });
+
+  it("a vehicle overlap that slips past the pre-check is refused vehicle_busy", async () => {
+    const vin = newVin();
+    const first = await post(request({ localStart: `${WEDNESDAY}T14:00` }, [vin]));
+    expect(first.statusCode).toBe(201);
+    const vehicleId = first.json<AppointmentBody>().vehicleId;
+    const blocker = await holdUncommittedAppointment({
+      dealershipId: HILLTOP_ID,
+      serviceTypeId: ids.serviceTypes.oil,
+      bayId: ids.bays.hilltopLift1,
+      technicianId: ids.technicians.eve,
+      vehicleId,
+      startsAt: `${WEDNESDAY}T10:00:00Z`,
+      endsAt: `${WEDNESDAY}T10:45:00Z`,
+    });
+    let finished = false;
+    try {
+      const pending = post(request({ localStart: `${WEDNESDAY}T10:00` }, [vin]));
+      const waits = await waitingLockTypes();
+      expect(waits).toContain("transactionid");
+      await finish(blocker, "commit");
+      finished = true;
+      const res = await pending;
+      expect(res.statusCode).toBe(409);
+      expect(res.json<Problem>()).toMatchObject({
+        code: "SLOT_UNAVAILABLE",
+        reason: "vehicle_busy",
+      });
+    } finally {
+      if (!finished) await finish(blocker, "rollback");
+    }
+  });
+
+  it("a bay or technician conflict at insert moves on to the next candidate", async () => {
+    const blocker = await holdUncommittedAppointment({
+      dealershipId: RIVERSIDE_ID,
+      serviceTypeId: ids.serviceTypes.oil,
+      bayId: ids.bays.riversideLift1,
+      technicianId: ids.technicians.ana,
+      startsAt: `${WEDNESDAY}T10:00:00Z`,
+      endsAt: `${WEDNESDAY}T10:45:00Z`,
+    });
+    let finished = false;
+    try {
+      const pending = post(request({ localStart: `${WEDNESDAY}T10:00` }));
+      const waits = await waitingLockTypes();
+      expect(waits).toContain("transactionid");
+      await finish(blocker, "commit");
+      finished = true;
+      const res = await pending;
+      expect(res.statusCode).toBe(201);
+      const body = res.json<AppointmentBody>();
+      expect(body.bay.id).not.toBe(ids.bays.riversideLift1);
+      expect(body.technician.id).not.toBe(ids.technicians.ana);
+    } finally {
+      if (!finished) await finish(blocker, "rollback");
+    }
+  });
+});
+
 const riley: StaffMember = {
   id: RILEY_ID,
   dealerGroupId: NORTHFIELD,
@@ -797,5 +946,77 @@ describe("book", () => {
       if (!released) await held.release();
     }
     expect(await appointmentCount()).toBe(1);
+  });
+
+  it("a second deadlock answers 503 busy without keeping the key", async () => {
+    const key = randomUUID();
+    let keyInserts = 0;
+    const deadlockOnKeyInsert: KyselyPlugin = {
+      transformQuery(args) {
+        const node = args.node;
+        if (InsertQueryNode.is(node) && node.into?.table.identifier.name === "idempotency_key") {
+          keyInserts += 1;
+          throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
+        }
+        return node;
+      },
+      transformResult: (args) => Promise.resolve(args.result),
+    };
+    const result = await book(
+      {
+        db: t.app.db.withPlugin(deadlockOnKeyInsert),
+        clock,
+        config: configWith(),
+        random: () => 0.9,
+      },
+      {
+        staff: riley,
+        idempotencyKey: key,
+        requestId: "two-deadlocks",
+        request: request() as CreateAppointmentRequest,
+      },
+    );
+    expect(keyInserts).toBe(2);
+    expect(result.status).toBe(503);
+    expect(result.body).toMatchObject({ code: "RESOURCE_BUSY", requestId: "two-deadlocks" });
+    expect(result.deadlockRetried).toBe(true);
+    expect(result.retryAfterSeconds).toBe(2);
+    expect(await keyRow(key)).toBeUndefined();
+  });
+
+  it("a refusal carries the matched vehicle id, or null for a vehicle it created", async () => {
+    const deps = { db: t.app.db, clock, config: configWith(), random: () => 0.1 };
+    const command = (overrides: Record<string, unknown>, vin: string) => ({
+      staff: riley,
+      idempotencyKey: randomUUID(),
+      requestId: "refusal-vehicle",
+      request: request(overrides, [vin]) as CreateAppointmentRequest,
+    });
+    const knownVin = newVin();
+    const alignment = { serviceTypeId: ids.serviceTypes.alignment };
+    const booked = await book(deps, command({ ...alignment }, knownVin));
+    expect(booked.status).toBe(201);
+    expect(booked.refusedVehicleId).toBeUndefined();
+    const knownVehicleId = (booked.body as { vehicleId: string }).vehicleId;
+
+    const busy = await book(
+      deps,
+      command({ dealershipId: HILLTOP_ID, localStart: `${WEDNESDAY}T10:30` }, knownVin),
+    );
+    expect(busy.body).toMatchObject({ reason: "vehicle_busy" });
+    expect(busy.refusedVehicleId).toBe(knownVehicleId);
+
+    const otherVin = newVin();
+    expect((await book(deps, command({ localStart: `${WEDNESDAY}T14:00` }, otherVin))).status).toBe(
+      201,
+    );
+    const knownNoBay = await book(deps, command({ ...alignment }, otherVin));
+    expect(knownNoBay.body).toMatchObject({ reason: "no_bay" });
+    expect(knownNoBay.refusedVehicleId).not.toBeNull();
+    expect(knownNoBay.refusedVehicleId).not.toBe(knownVehicleId);
+
+    const newNoBay = await book(deps, command({ ...alignment }, newVin()));
+    expect(newNoBay.body).toMatchObject({ reason: "no_bay" });
+    expect(newNoBay.refusedVehicleId).toBeNull();
   });
 });

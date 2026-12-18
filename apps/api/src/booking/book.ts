@@ -51,6 +51,7 @@ export interface BookResult {
   replayed: boolean;
   retryAfterSeconds?: 1 | 2;
   deadlockRetried: boolean;
+  refusedVehicleId?: string | null;
 }
 
 interface Answer {
@@ -60,6 +61,7 @@ interface Answer {
   commit: boolean;
   outcome: BookingOutcome;
   refusal?: RefusalMetricReason;
+  refusedVehicleId?: string | null;
 }
 
 interface Run {
@@ -81,7 +83,7 @@ interface Slot {
 
 type Attempt =
   | { kind: "created"; appointmentId: string }
-  | { kind: "refused"; reason: RefusalReason }
+  | { kind: "refused"; reason: RefusalReason; vehicleId: string | null }
   | { kind: "ambiguous" }
   | { kind: "rule"; code: ErrorCode };
 
@@ -92,8 +94,14 @@ interface Pair {
   technicianId: string;
 }
 
+type Placement =
+  | { kind: "placed"; appointmentId: string; pair: Pair }
+  | { kind: "conflict" }
+  | { kind: "vehicle_busy" };
+
 const LIVE_STATUSES = ["confirmed", "arrived", "completed"] as const;
 const EXCLUSION_VIOLATION = "23P01";
+const VEHICLE_OVERLAP_CONSTRAINT = "appointment_vehicle_no_overlap";
 const DEADLOCK_DETECTED = "40P01";
 const CHANNEL = "staff";
 const STAFF_MIN_LEAD_MINUTES = 0;
@@ -111,6 +119,10 @@ function sqlStateOf(err: unknown): string | undefined {
   if (!(err instanceof Error)) return undefined;
   const code = (err as { code?: unknown }).code;
   return typeof code === "string" ? code : undefined;
+}
+
+function constraintOf(err: unknown): unknown {
+  return err instanceof Error ? (err as { constraint?: unknown }).constraint : undefined;
 }
 
 function outcomeOf(code: ErrorCode): BookingOutcome {
@@ -260,11 +272,12 @@ async function insertFirstFree(
   slot: Slot,
   vehicleId: string,
   pairs: Pair[],
-): Promise<{ appointmentId: string; pair: Pair } | null> {
+): Promise<Placement> {
   const { dealership, serviceType } = slot.day;
   for (const pair of pairs) {
     const attributes = { "bay.id": pair.bayId, "technician.id": pair.technicianId };
-    const placed = await withSpan("booking.candidate", attributes, async (span) => {
+    const placement = await withSpan<Placement>("booking.candidate", attributes, async (span) => {
+      await run.deadline.applyTo(trx);
       const candidate = await trx.savepoint("candidate").execute();
       try {
         const row = await trx
@@ -288,17 +301,19 @@ async function insertFirstFree(
           .executeTakeFirstOrThrow();
         await candidate.releaseSavepoint("candidate").execute();
         span.setAttribute("outcome", "created");
-        return { appointmentId: row.id, pair };
+        return { kind: "placed", appointmentId: row.id, pair };
       } catch (err) {
         if (sqlStateOf(err) !== EXCLUSION_VIOLATION) throw err;
         await candidate.rollbackToSavepoint("candidate").execute();
-        span.setAttribute("outcome", "conflict");
-        return null;
+        const vehicleBusy = constraintOf(err) === VEHICLE_OVERLAP_CONSTRAINT;
+        const outcome = vehicleBusy ? "vehicle_busy" : "conflict";
+        span.setAttribute("outcome", outcome);
+        return { kind: outcome };
       }
     });
-    if (placed !== null) return placed;
+    if (placement.kind !== "conflict") return placement;
   }
-  return null;
+  return { kind: "conflict" };
 }
 
 async function recordBooking(
@@ -387,13 +402,15 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
     requestId,
   });
   if ("ambiguous" in vehicle) return { kind: "ambiguous" };
-  if (!vehicle.created) {
-    await lockVehicle(trx, run, vehicle.vehicleId);
-    if (await vehicleBusy(trx, vehicle.vehicleId, slot)) {
-      return { kind: "refused", reason: classifyRefusal(null, true) };
+  const knownVehicleId = vehicle.created ? null : vehicle.vehicleId;
+  if (knownVehicleId !== null) {
+    await lockVehicle(trx, run, knownVehicleId);
+    if (await vehicleBusy(trx, knownVehicleId, slot)) {
+      return { kind: "refused", reason: classifyRefusal(null, true), vehicleId: knownVehicleId };
     }
   }
   await takeDealershipLock(trx, dealership.id, run.deadline);
+  await run.deadline.applyTo(trx);
   const fresh = await loadDayResources(trx, {
     dealershipId: dealership.id,
     serviceTypeId: serviceType.id,
@@ -417,7 +434,10 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
   );
   const placedSlot = { ...slot, day: fresh };
   const placed = await insertFirstFree(trx, run, placedSlot, vehicle.vehicleId, pairs);
-  if (placed === null) return { kind: "refused", reason: classifyRefusal(free, false) };
+  if (placed.kind !== "placed") {
+    const reason = classifyRefusal(free, placed.kind === "vehicle_busy");
+    return { kind: "refused", reason, vehicleId: knownVehicleId };
+  }
   await recordBooking(trx, run, placedSlot, { ...placed, customerId });
   return { kind: "created", appointmentId: placed.appointmentId };
 }
@@ -466,6 +486,7 @@ async function answerAttempt(trx: Trx, run: Run, attempt: Attempt): Promise<Answ
     commit: true,
     outcome: "refused",
     refusal: attempt.reason,
+    refusedVehicleId: attempt.vehicleId,
   };
 }
 
@@ -586,6 +607,9 @@ export async function book(deps: BookDeps, cmd: BookCommand): Promise<BookResult
           body: answer.body,
           replayed: answer.replayed,
           deadlockRetried,
+          ...(answer.refusedVehicleId === undefined
+            ? {}
+            : { refusedVehicleId: answer.refusedVehicleId }),
         };
       } catch (err) {
         const deadlock = sqlStateOf(err) === DEADLOCK_DETECTED;

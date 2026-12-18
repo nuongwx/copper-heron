@@ -232,6 +232,22 @@ describe("telemetry", () => {
     }
   });
 
+  it("thrown error messages stay out of span status messages and the error code stays", async () => {
+    const res = await fetch(`${baseUrl}/api/_test/explode`, { headers: auth });
+    expect(res.status).toBe(500);
+    await res.text();
+    const traceId = res.headers.get("x-request-id") ?? "";
+    const server = await serverSpanFor(traceId);
+    const trace = exporter.getFinishedSpans().filter((s) => s.spanContext().traceId === traceId);
+    const failed = trace.filter((span) => span.status.code === SpanStatusCode.ERROR);
+    expect(failed.length).toBeGreaterThan(1);
+    expect(failed).toContain(server);
+    for (const span of trace) {
+      expect(span.status.message ?? "").not.toContain(errorMarker);
+      expect(span.status).not.toHaveProperty("message");
+    }
+  });
+
   it("metrics scrapes are not traced", async () => {
     const before = exporter.getFinishedSpans().length;
     await scrape();
