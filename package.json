@@ -1,0 +1,28 @@
+{
+  "name": "booking-scheduler",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "pnpm --filter @app/contract build",
+    "dev": "pnpm --filter @app/contract build && pnpm -r --parallel --if-present dev",
+    "test": "pnpm build && pnpm -r --if-present test",
+    "typecheck": "pnpm build && pnpm -r --if-present typecheck",
+    "lint": "eslint --no-error-on-unmatched-pattern eslint.config.js packages apps",
+    "format": "prettier --write --no-error-on-unmatched-pattern \"*.{json,js,yaml,yml}\" \".github\" packages apps",
+    "format:check": "prettier --check --no-error-on-unmatched-pattern \"*.{json,js,yaml,yml}\" \".github\" packages apps",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm format:check"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
+  }
+}
