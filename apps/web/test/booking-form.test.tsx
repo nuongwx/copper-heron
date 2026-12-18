@@ -410,7 +410,7 @@ test("a free start fills the time", async () => {
   await fillValidBooking("");
   const picks = await screen.findByRole("group", { name: "Free starts" });
 
-  fireEvent.click(within(picks).getByRole("button", { name: "10:00" }));
+  fireEvent.click(await within(picks).findByRole("button", { name: "10:00" }));
 
   expect(inputByLabel("Start time").value).toBe("10:00");
 });

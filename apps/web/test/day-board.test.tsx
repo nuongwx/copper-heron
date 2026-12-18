@@ -69,7 +69,7 @@ test("default date is today in the dealership zone", async () => {
   });
   expect(api.boardDates).not.toContain("2027-01-13");
   expect(inputByLabel("Date").value).toBe("2027-01-14");
-  expect(within(board()).getByText(/2027-01-14/)).toBeTruthy();
+  expect(await within(board()).findByText(/2027-01-14/)).toBeTruthy();
 });
 
 test("renders dealership-local times regardless of browser zone", async () => {
@@ -179,7 +179,7 @@ test("board day and dealership stay changeable while the form is closed after a 
   await waitFor(() => {
     expect(api.boardDates.at(-1)).toBe("2027-01-15");
   });
-  expect(within(board()).getByText(/2027-01-15/)).toBeTruthy();
+  expect(await within(board()).findByText(/2027-01-15/)).toBeTruthy();
 
   fireEvent.change(boardDealership, { target: { value: HILLTOP.id } });
   await waitFor(() => {

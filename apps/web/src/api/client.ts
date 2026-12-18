@@ -18,7 +18,8 @@ export interface ApiRequest<T> {
 }
 
 export type ApiResult<T> =
-  { ok: true; status: number; data: T } | { ok: false; status: number; problem: Problem | null };
+  | { ok: true; status: number; requestId: string | null; data: T }
+  | { ok: false; status: number; requestId: string | null; problem: Problem | null };
 
 type JsonBody = { readable: true; value: unknown } | { readable: false };
 
@@ -120,7 +121,9 @@ export async function apiFetch<T>(req: ApiRequest<T>): Promise<ApiResult<T>> {
   });
   if (isSuccess(answer.status) && answer.body.readable) {
     const parsed = req.schema.safeParse(answer.body.value);
-    if (parsed.success) return { ok: true, status: answer.status, data: parsed.data };
+    if (parsed.success) {
+      return { ok: true, status: answer.status, requestId: answer.requestId, data: parsed.data };
+    }
   }
-  return { ok: false, status: answer.status, problem: answer.problem };
+  return { ok: false, status: answer.status, requestId: answer.requestId, problem: answer.problem };
 }

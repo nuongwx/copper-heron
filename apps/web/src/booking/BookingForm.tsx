@@ -266,12 +266,18 @@ function FieldError({ id, message }: FieldErrorProps) {
   );
 }
 
+export interface FormSelection {
+  serviceTypeId: string;
+  time: string;
+}
+
 export interface BookingFormProps {
   dealerships: readonly Dealership[];
   dealership: Dealership;
   date: string;
   onDealershipChange: (dealershipId: string) => void;
   onDateChange: (date: string) => void;
+  onSelectionChange?: (selection: FormSelection) => void;
   timeoutMs?: number;
 }
 
@@ -281,6 +287,7 @@ export function BookingForm({
   date,
   onDealershipChange,
   onDateChange,
+  onSelectionChange,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }: BookingFormProps) {
   const queryClient = useQueryClient();
@@ -319,6 +326,10 @@ export function BookingForm({
     ...availabilityQuery(dealership.id, serviceTypeId, date),
     enabled: serviceTypeId !== "" && isLocalDate(date),
   });
+
+  useEffect(() => {
+    onSelectionChange?.({ serviceTypeId, time: draft.time });
+  }, [onSelectionChange, serviceTypeId, draft.time]);
 
   const formState = formStateOf(draft, dealership.id, serviceTypeId, date);
   const keys = useIdempotencyKey(formState);

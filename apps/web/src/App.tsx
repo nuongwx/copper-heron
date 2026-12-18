@@ -3,7 +3,8 @@ import { useState } from "react";
 import { DEFAULT_TIMEOUT_MS } from "./api/client.js";
 import { dealershipsQuery, loadFailure } from "./api/queries.js";
 import { DayBoard } from "./board/DayBoard.js";
-import { BookingForm } from "./booking/BookingForm.js";
+import { BookingForm, type FormSelection } from "./booking/BookingForm.js";
+import { DebugPane } from "./debug/DebugPane.js";
 import { StaffPicker } from "./staff/StaffPicker.js";
 import { todayIn } from "./time/local-values.js";
 
@@ -23,12 +24,16 @@ export function App({ bookingTimeoutMs = DEFAULT_TIMEOUT_MS }: AppProps) {
   const [formDealershipId, setFormDealershipId] = useState<string | null>(null);
   const [formDate, setFormDate] = useState<string | null>(null);
   const [boardView, setBoardView] = useState<BoardView>(FOLLOW_FORM);
+  const [formSelection, setFormSelection] = useState<FormSelection | null>(null);
 
   const list = dealerships.data ?? [];
   const dealership = list.find((entry) => entry.id === formDealershipId) ?? list.at(0) ?? null;
   const date = formDate ?? (dealership === null ? "" : todayIn(dealership.timeZone, Date.now()));
   const boardDealership = list.find((entry) => entry.id === boardView.dealershipId) ?? dealership;
   const boardDate = boardView.date ?? date;
+
+  const raceTarget =
+    dealership === null || formSelection === null ? null : { dealership, date, ...formSelection };
 
   let unavailable: string | null = null;
   if (dealerships.isPending) unavailable = "Loading dealerships…";
@@ -60,6 +65,7 @@ export function App({ bookingTimeoutMs = DEFAULT_TIMEOUT_MS }: AppProps) {
                 setFormDate(nextDate);
                 setBoardView(FOLLOW_FORM);
               }}
+              onSelectionChange={setFormSelection}
               timeoutMs={bookingTimeoutMs}
             />
           )}
@@ -84,6 +90,7 @@ export function App({ bookingTimeoutMs = DEFAULT_TIMEOUT_MS }: AppProps) {
         </section>
         <section className="panel" aria-labelledby="debug-heading">
           <h2 id="debug-heading">Debug</h2>
+          <DebugPane raceTarget={raceTarget} />
         </section>
       </main>
     </div>

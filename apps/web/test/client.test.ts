@@ -72,6 +72,7 @@ test("client records an entry with request id and problem", async () => {
 
   expect(result.ok).toBe(false);
   expect(result.status).toBe(409);
+  expect(result.requestId).toBe("abc");
   const entries = inspectorStore.getSnapshot();
   expect(entries).toHaveLength(1);
   const [entry] = entries;
@@ -90,7 +91,7 @@ test("network failure recorded with status 0", async () => {
 
   const result = await apiFetch({ method: "GET", path: "/api/dealerships", schema: Dealerships });
 
-  expect(result).toEqual({ ok: false, status: 0, problem: null });
+  expect(result).toEqual({ ok: false, status: 0, requestId: null, problem: null });
   const entries = inspectorStore.getSnapshot();
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({
@@ -118,7 +119,7 @@ test("timeout recorded with status 0", async () => {
     timeoutMs: 20,
   });
 
-  expect(result).toEqual({ ok: false, status: 0, problem: null });
+  expect(result).toEqual({ ok: false, status: 0, requestId: null, problem: null });
   expect(inspectorStore.getSnapshot()).toMatchObject([{ status: 0, requestId: null }]);
 });
 
@@ -131,7 +132,7 @@ test("success body parsed by the schema", async () => {
 
   const result = await apiFetch({ method: "GET", path: "/api/dealerships", schema: Dealerships });
 
-  expect(result).toEqual({ ok: true, status: 200, data: [riverside] });
+  expect(result).toEqual({ ok: true, status: 200, requestId: "ok-1", data: [riverside] });
   expect(inspectorStore.getSnapshot()).toMatchObject([{ status: 200, requestId: "ok-1" }]);
 });
 
@@ -146,7 +147,7 @@ test("malformed success body is a failure with the real status", async () => {
 
   const result = await apiFetch({ method: "GET", path: "/api/dealerships", schema: Dealerships });
 
-  expect(result).toEqual({ ok: false, status: 200, problem: null });
+  expect(result).toEqual({ ok: false, status: 200, requestId: "bad-1", problem: null });
   expect(inspectorStore.getSnapshot()).toMatchObject([
     { method: "GET", path: "/api/dealerships", status: 200, requestId: "bad-1", problem: null },
   ]);
@@ -161,6 +162,6 @@ test("success body that is not json is a failure with the real status", async ()
 
   const result = await apiFetch({ method: "GET", path: "/api/dealerships", schema: Dealerships });
 
-  expect(result).toEqual({ ok: false, status: 200, problem: null });
+  expect(result).toEqual({ ok: false, status: 200, requestId: "bad-2", problem: null });
   expect(inspectorStore.getSnapshot()).toMatchObject([{ status: 200, requestId: "bad-2" }]);
 });

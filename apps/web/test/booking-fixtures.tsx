@@ -88,22 +88,45 @@ export function createFakeApi(): FakeApi {
   return { bookings: [], boardDates: [], boardDealerships: [], cancels: [], appointments: [] };
 }
 
-export function referenceHandlers(api: FakeApi) {
+export interface ReferenceOptions {
+  traced?: boolean;
+}
+
+export function traceHeaders(serial: number): Record<string, string> {
+  return {
+    "x-request-id": `req-${String(serial)}`,
+    "server-timing": `db;dur=${String(serial)}.5, lock;dur=0.${String(serial)}`,
+  };
+}
+
+export function referenceHandlers(api: FakeApi, { traced = false }: ReferenceOptions = {}) {
+  let served = 0;
+  const headers = (): Record<string, string> => {
+    served += 1;
+    return traced ? traceHeaders(served) : {};
+  };
   return [
-    http.get("/api/dealerships", () => HttpResponse.json([RIVERSIDE, HILLTOP])),
-    http.get("/api/dealerships/:id/service-types", () => HttpResponse.json([OIL, ALIGNMENT])),
+    http.get("/api/dealerships", () =>
+      HttpResponse.json([RIVERSIDE, HILLTOP], { headers: headers() }),
+    ),
+    http.get("/api/dealerships/:id/service-types", () =>
+      HttpResponse.json([OIL, ALIGNMENT], { headers: headers() }),
+    ),
     http.get("/api/dealerships/:id/availability", ({ request }) => {
       const url = new URL(request.url);
-      return HttpResponse.json({
-        dealershipId: RIVERSIDE.id,
-        serviceTypeId: url.searchParams.get("serviceTypeId"),
-        date: url.searchParams.get("date"),
-        timeZone: RIVERSIDE.timeZone,
-        starts: [
-          { localTime: "09:30", capacity: 1 },
-          { localTime: "10:00", capacity: 2 },
-        ],
-      });
+      return HttpResponse.json(
+        {
+          dealershipId: RIVERSIDE.id,
+          serviceTypeId: url.searchParams.get("serviceTypeId"),
+          date: url.searchParams.get("date"),
+          timeZone: RIVERSIDE.timeZone,
+          starts: [
+            { localTime: "09:30", capacity: 1 },
+            { localTime: "10:00", capacity: 2 },
+          ],
+        },
+        { headers: headers() },
+      );
     }),
     http.get("/api/appointments", ({ request }) => {
       const search = new URL(request.url).searchParams;
@@ -118,7 +141,7 @@ export function referenceHandlers(api: FakeApi) {
         technicians: TECHNICIANS,
         appointments: api.appointments.filter((a) => a.localStart.startsWith(date)),
       };
-      return HttpResponse.json(board);
+      return HttpResponse.json(board, { headers: headers() });
     }),
   ];
 }
