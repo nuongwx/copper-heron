@@ -1,6 +1,10 @@
 import type { FastifyInstance } from "fastify";
+import type pg from "pg";
 import { buildApp } from "./app.js";
 import { ConfigError, loadConfig, type Config } from "./config.js";
+import { createDb } from "./db/kysely.js";
+import { createPool } from "./db/pool.js";
+import { registerPoolGauges } from "./telemetry/metrics.js";
 import { telemetry } from "./telemetry/preload.js";
 import { shutdownWithin } from "./telemetry/start.js";
 import { systemClock } from "./time/clock.js";
@@ -15,32 +19,51 @@ async function closeServer(app: FastifyInstance): Promise<boolean> {
   }
 }
 
-async function stop(app: FastifyInstance, config: Config): Promise<number> {
+async function closePool(app: FastifyInstance, pool: pg.Pool): Promise<boolean> {
+  try {
+    await pool.end();
+    return true;
+  } catch (err) {
+    app.log.error({ err }, "database pool close failed");
+    return false;
+  }
+}
+
+async function stop(app: FastifyInstance, pool: pg.Pool, config: Config): Promise<number> {
   const closed = await closeServer(app);
+  const poolClosed = await closePool(app, pool);
   const outcome = await shutdownWithin(telemetry, config.telemetryShutdownTimeoutMs);
   if (outcome !== "stopped") {
     app.log.warn({ outcome }, "telemetry shutdown incomplete, last spans may be lost");
   }
-  return closed ? 0 : 1;
+  return closed && poolClosed ? 0 : 1;
 }
 
-function stopOn(signal: NodeJS.Signals, app: FastifyInstance, config: Config): void {
+function stopOn(signal: NodeJS.Signals, app: FastifyInstance, pool: pg.Pool, config: Config): void {
   process.once(signal, () => {
-    void stop(app, config).then((code) => process.exit(code));
+    void stop(app, pool, config).then((code) => process.exit(code));
   });
 }
 
 async function main(): Promise<void> {
   const config = loadConfig(process.env);
+  const pool = createPool(config.databaseUrl, {
+    max: config.dbPoolMax,
+    connectionTimeoutMillis: config.dbConnectTimeoutMs,
+  });
+  registerPoolGauges(pool);
   const app = await buildApp({
     config,
-    db: null,
+    db: createDb(pool),
     clock: systemClock,
     random: Math.random,
     staffDirectory: { find: () => Promise.resolve(null) },
   });
-  stopOn("SIGTERM", app, config);
-  stopOn("SIGINT", app, config);
+  pool.on("error", (err) => {
+    app.log.error({ err }, "idle database connection failed");
+  });
+  stopOn("SIGTERM", app, pool, config);
+  stopOn("SIGINT", app, pool, config);
   await app.listen({ port: config.port, host: "0.0.0.0" });
 }
 

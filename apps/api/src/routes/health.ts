@@ -17,6 +17,12 @@ export async function newestMigrationName(directory: URL): Promise<string | null
   return names.at(-1) ?? null;
 }
 
+const UNDEFINED_TABLE = "42P01";
+
+function isMissingTable(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === UNDEFINED_TABLE;
+}
+
 async function notReadyReason(db: Kysely<Database> | null): Promise<string | null> {
   if (!db) return "database not configured";
   try {
@@ -26,8 +32,8 @@ async function notReadyReason(db: Kysely<Database> | null): Promise<string | nul
     const applied = result.rows[0]?.name ?? null;
     const expected = await newestMigrationName(migrationsDirectory);
     return applied === expected ? null : "migrations not up to date";
-  } catch {
-    return "database unavailable";
+  } catch (err) {
+    return isMissingTable(err) ? "migrations pending" : "database unavailable";
   }
 }
 

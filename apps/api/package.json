@@ -10,6 +10,7 @@
     "build": "tsc -p tsconfig.build.json",
     "dev": "DEV_STAND_IN_AUTH=true SERVER_TIMING=true REQUEST_HASH_SECRET=dev-only-secret DATABASE_URL=postgres://app:app@127.0.0.1:55432/app MIGRATION_DATABASE_URL=postgres://app:app@127.0.0.1:55432/app LOG_LEVEL=debug tsx watch --import ./src/telemetry/preload.ts src/main.ts",
     "start": "node --import ./dist/telemetry/preload.js dist/main.js",
+    "db:migrate": "MIGRATION_DATABASE_URL=postgres://app:app@127.0.0.1:55432/app tsx src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -29,12 +30,13 @@
     "fastify": "5.12.10",
     "fastify-type-provider-zod": "7.0.0",
     "kysely": "0.29.9",
+    "pg": "8.23.1",
     "pino": "10.4.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@testcontainers/postgresql": "12.2.3",
     "@types/pg": "8.23.1",
-    "pg": "8.23.1",
     "tsx": "4.23.16"
   }
 }
