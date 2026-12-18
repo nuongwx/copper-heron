@@ -59,6 +59,8 @@ let telemetry: Telemetry;
 let app: FastifyInstance;
 let baseUrl: string;
 let metricsUrl: string;
+let metricsPort: number;
+const errorMarker = "explode-marker-7f3a";
 
 async function scrape(): Promise<string> {
   const res = await fetch(metricsUrl);
@@ -74,7 +76,7 @@ function serverSpanFor(traceId: string): Promise<ReadableSpan> {
 }
 
 beforeAll(async () => {
-  const metricsPort = await freePort();
+  metricsPort = await freePort();
   const config = loadConfig({
     NODE_ENV: "test",
     DATABASE_URL: "postgres://x",
@@ -99,6 +101,9 @@ beforeAll(async () => {
     }),
   });
   app.get("/api/_test/items/:id", (request) => ({ id: (request.params as { id: string }).id }));
+  app.get("/api/_test/explode", () => {
+    throw new Error(`failure ${errorMarker}`);
+  });
   await app.listen({ port: 0, host: "127.0.0.1" });
   baseUrl = `http://127.0.0.1:${String((app.server.address() as AddressInfo).port)}`;
 });
@@ -209,5 +214,41 @@ describe("telemetry", () => {
     expect(lock?.status.code).not.toBe(SpanStatusCode.ERROR);
     expect(candidate?.attributes).toMatchObject({ outcome: "lost" });
     expect(candidate?.status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  it("thrown error messages stay out of span attributes and events", async () => {
+    const res = await fetch(`${baseUrl}/api/_test/explode`, { headers: auth });
+    expect(res.status).toBe(500);
+    await res.text();
+    const traceId = res.headers.get("x-request-id") ?? "";
+    await serverSpanFor(traceId);
+    const trace = exporter.getFinishedSpans().filter((s) => s.spanContext().traceId === traceId);
+    expect(trace.length).toBeGreaterThan(1);
+    for (const span of trace) {
+      expect(JSON.stringify(span.attributes)).not.toContain(errorMarker);
+      for (const event of span.events) {
+        expect(event.name).not.toContain(errorMarker);
+        expect(JSON.stringify(event.attributes ?? {})).not.toContain(errorMarker);
+      }
+    }
+  });
+
+  it("metrics scrapes are not traced", async () => {
+    const before = exporter.getFinishedSpans().length;
+    await scrape();
+    await scrape();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const scrapeSpans = exporter
+      .getFinishedSpans()
+      .slice(before)
+      .filter(
+        (s) =>
+          s.kind === SpanKind.SERVER &&
+          Object.values(s.attributes).some(
+            (value) => value === metricsPort || value === "/metrics",
+          ),
+      )
+      .map((s) => ({ name: s.name, attributes: s.attributes }));
+    expect(scrapeSpans).toEqual([]);
   });
 });

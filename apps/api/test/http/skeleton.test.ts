@@ -211,6 +211,7 @@ describe("api skeleton", () => {
       expect(res.statusCode).toBe(503);
       expect(res.json<{ code: string }>().code).toBe("RESOURCE_BUSY");
       expect(["1", "2"]).toContain(res.headers["retry-after"]);
+      expect(res.json<{ detail: string }>().detail).toBe("Busy, retry shortly");
     }
     expect(isBusyError(new Error("other"))).toBe(false);
   });
@@ -221,6 +222,7 @@ describe("api skeleton", () => {
       const err = new DatabaseError("duplicate key", 100, "error");
       err.detail = "Key (email)=(secret@example.test) already exists.";
       err.code = "23505";
+      err.severity = "ERROR";
       throw err;
     });
     await app.ready();
@@ -228,6 +230,22 @@ describe("api skeleton", () => {
     expect(res.statusCode).toBe(500);
     expect(logs.lines.some((l) => l.includes("23505"))).toBe(true);
     expect(logs.lines.join("\n")).not.toContain("secret@example.test");
+  });
+
+  it("system errors with a code are logged with message and stack", async () => {
+    const { app, logs } = await make();
+    app.get("/api/_test/pipe", () => {
+      throw Object.assign(new Error("pipe-broke-marker"), { code: "EPIPE" });
+    });
+    await app.ready();
+    const res = await app.inject({ method: "GET", url: "/api/_test/pipe", headers: auth });
+    expect(res.statusCode).toBe(500);
+    const failure = logs.lines
+      .map((l) => JSON.parse(l) as { msg?: string; err?: { message?: string; stack?: string } })
+      .find((l) => l.msg === "request failed");
+    expect(failure?.err?.message).toBe("pipe-broke-marker");
+    expect(failure?.err?.stack).toContain("pipe-broke-marker");
+    expect(failure?.err?.stack).toMatch(/\n\s+at /);
   });
 
   it("oversized body returns 413", async () => {

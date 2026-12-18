@@ -3,12 +3,18 @@ import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "../db/schema.js";
 
-const migrationsDir = new URL("../../migrations/", import.meta.url);
+export const migrationsDirectory = new URL("../db/migrations/", import.meta.url);
 
-async function newestMigrationFile(): Promise<string | null> {
-  const files = (await readdir(migrationsDir)).filter((f) => /\.(ts|js)$/.test(f)).sort();
-  const last = files.at(-1);
-  return last ? last.replace(/\.(ts|js)$/, "") : null;
+function isMigrationModule(file: string): boolean {
+  return file.endsWith(".js") || (file.endsWith(".ts") && !file.endsWith(".d.ts"));
+}
+
+export async function newestMigrationName(directory: URL): Promise<string | null> {
+  const names = (await readdir(directory))
+    .filter(isMigrationModule)
+    .map((file) => file.slice(0, file.lastIndexOf(".")))
+    .sort();
+  return names.at(-1) ?? null;
 }
 
 async function notReadyReason(db: Kysely<Database> | null): Promise<string | null> {
@@ -18,7 +24,7 @@ async function notReadyReason(db: Kysely<Database> | null): Promise<string | nul
       select name from kysely_migration order by name desc limit 1
     `.execute(db);
     const applied = result.rows[0]?.name ?? null;
-    const expected = await newestMigrationFile();
+    const expected = await newestMigrationName(migrationsDirectory);
     return applied === expected ? null : "migrations not up to date";
   } catch {
     return "database unavailable";

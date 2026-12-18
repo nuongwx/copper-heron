@@ -3,24 +3,29 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly API=http://localhost:3000
-readonly PROMETHEUS=http://localhost:9090
-readonly JAEGER=http://localhost:16686
+readonly API=http://127.0.0.1:3000
+readonly PROMETHEUS=http://127.0.0.1:9090
+readonly JAEGER=http://127.0.0.1:16686
+readonly PROJECT=booking-scheduler-smoke
 
 workdir=$(mktemp -d)
 readonly workdir
 readonly health_headers="$workdir/health-headers"
 
+compose() {
+  docker compose --project-name "$PROJECT" "$@"
+}
+
 teardown() {
-  docker compose down -v
+  compose down -v
   rm -rf "$workdir"
 }
 trap teardown EXIT
 
 fail() {
   echo "FAIL: $*" >&2
-  docker compose ps >&2 || true
-  docker compose logs --tail 40 >&2 || true
+  compose ps >&2 || true
+  compose logs --tail 40 >&2 || true
   exit 1
 }
 
@@ -63,7 +68,7 @@ trace_is_stored() {
   [[ $(status_of "$JAEGER/api/v3/traces/$1") == 200 ]]
 }
 
-docker compose up --build --detach
+compose up --build --detach
 
 retry_for 60 health_is_ok || fail "$API/health did not answer 200 within 60 s"
 pass "$API/health answered 200"

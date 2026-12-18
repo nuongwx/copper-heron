@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { z } from "zod";
 import { problem } from "./problem.js";
 
@@ -20,15 +20,19 @@ declare module "fastify" {
 }
 
 const staffIdSchema = z.guid();
+const apiPrefix = "/api";
 
-export function registerStandInStaff(
+function isApiRoute(routeUrl: string | undefined): boolean {
+  return routeUrl === apiPrefix || routeUrl?.startsWith(`${apiPrefix}/`) === true;
+}
+
+export async function registerStandInStaff(
   app: FastifyInstance,
   directory: StaffDirectory,
   enabled: boolean,
-): void {
-  app.decorateRequest("staff", undefined as unknown as StaffMember);
-  app.addHook("onRequest", async (request, reply) => {
-    if (!request.url.startsWith("/api/")) return;
+  apiNotFound: RouteHandlerMethod,
+): Promise<void> {
+  const requireStaff = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const header = request.headers["x-dev-staff-id"];
     const parsed = enabled ? staffIdSchema.safeParse(header) : null;
     const staff = parsed?.success ? await directory.find(parsed.data) : null;
@@ -36,5 +40,18 @@ export function registerStandInStaff(
     request.staff = staff;
     request.log = request.log.child({ staffId: staff.id });
     reply.log = request.log;
+  };
+
+  app.decorateRequest("staff", undefined as unknown as StaffMember);
+  app.addHook("onRequest", async (request, reply) => {
+    if (isApiRoute(request.routeOptions.url)) await requireStaff(request, reply);
   });
+  await app.register(
+    (api, _opts, done) => {
+      api.addHook("onRequest", requireStaff);
+      api.setNotFoundHandler(apiNotFound);
+      done();
+    },
+    { prefix: apiPrefix },
+  );
 }

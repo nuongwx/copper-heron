@@ -31,7 +31,7 @@ services:
       LOG_LEVEL: info
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     expose:
       - "9464"
     depends_on:
@@ -43,12 +43,13 @@ services:
   jaeger:
     image: jaegertracing/jaeger:2.23.0
     ports:
-      - "16686:16686"
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
 
   prometheus:
     image: prom/prometheus:v3.17.0
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 

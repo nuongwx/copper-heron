@@ -24,7 +24,7 @@ export interface Telemetry {
 
 export type ShutdownOutcome = "stopped" | "timed_out" | "failed";
 
-const SERVICE_NAME = "booking-api";
+const TELEMETRY_NAME = "booking-api";
 const clientAddressAttributesRemoved = {
   "client.address": undefined,
   "client.port": undefined,
@@ -60,19 +60,23 @@ function spanProcessorFor(overrides: TelemetryOverrides): SpanProcessor {
 
 export function startTelemetry(config: Config, overrides: TelemetryOverrides = {}): Telemetry {
   process.env.OTEL_LOGS_EXPORTER ??= "none";
+  const metricsPort = overrides.metricsPort ?? config.metricsPort;
   const sdk = new NodeSDK({
-    serviceName: SERVICE_NAME,
+    serviceName: TELEMETRY_NAME,
     textMapPropagator: null,
     spanProcessors: [spanProcessorFor(overrides)],
     metricReaders: [
       new PrometheusExporter({
         host: "0.0.0.0",
-        port: overrides.metricsPort ?? config.metricsPort,
+        port: metricsPort,
       }),
     ],
     instrumentations: [
-      new HttpInstrumentation({ startIncomingSpanHook: () => clientAddressAttributesRemoved }),
-      new FastifyOtelInstrumentation({ registerOnInitialization: true }),
+      new HttpInstrumentation({
+        startIncomingSpanHook: () => clientAddressAttributesRemoved,
+        ignoreIncomingRequestHook: (request) => request.socket.localPort === metricsPort,
+      }),
+      new FastifyOtelInstrumentation({ registerOnInitialization: true, recordExceptions: false }),
       new PgInstrumentation(),
       new PinoInstrumentation(),
     ],

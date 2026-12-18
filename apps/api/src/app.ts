@@ -10,7 +10,12 @@ import type { Kysely } from "kysely";
 import type { DestinationStream } from "pino";
 import type { Config } from "./config.js";
 import type { Database } from "./db/schema.js";
-import { registerProblemHandlers, serializeError } from "./http/error-handler.js";
+import {
+  registerProblemHandlers,
+  sendFrameworkError,
+  sendNotFound,
+  serializeError,
+} from "./http/error-handler.js";
 import { genReqId } from "./http/request-id.js";
 import { serializeRequest } from "./http/request-log.js";
 import { registerServerTiming } from "./http/server-timing.js";
@@ -34,6 +39,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     bodyLimit: BODY_LIMIT_BYTES,
     genReqId,
+    frameworkErrors: sendFrameworkError,
     logger: {
       level: config.logLevel,
       stream: deps.logStream,
@@ -56,8 +62,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     done();
   });
   registerServerTiming(app, config.serverTiming);
-  registerStandInStaff(app, deps.staffDirectory, config.devStandInAuth);
   registerProblemHandlers(app, deps.random);
+  await registerStandInStaff(app, deps.staffDirectory, config.devStandInAuth, sendNotFound);
 
   await app.register(swagger, {
     openapi: { info: { title: "Booking scheduler API", version: "0.0.0" } },

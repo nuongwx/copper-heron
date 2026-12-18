@@ -7,10 +7,11 @@
     "node": ">=26"
   },
   "scripts": {
-    "build": "pnpm --filter @app/contract build",
-    "dev": "pnpm --filter @app/contract build && pnpm -r --parallel --if-present dev",
-    "test": "pnpm build && pnpm -r --if-present test",
-    "typecheck": "pnpm build && pnpm -r --if-present typecheck",
+    "build": "pnpm -r build",
+    "build:contract": "pnpm --filter @app/contract build",
+    "dev": "pnpm build:contract && pnpm -r --parallel --if-present dev",
+    "test": "pnpm build:contract && pnpm -r --if-present test",
+    "typecheck": "pnpm build:contract && pnpm -r --if-present typecheck",
     "lint": "eslint --no-error-on-unmatched-pattern eslint.config.js packages apps",
     "format": "prettier --write --no-error-on-unmatched-pattern \"*.{json,js,yaml,yml}\" \".github\" packages apps",
     "format:check": "prettier --check --no-error-on-unmatched-pattern \"*.{json,js,yaml,yml}\" \".github\" packages apps",
