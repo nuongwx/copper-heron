@@ -24,7 +24,6 @@ async function appWith(db: Kysely<Database>): Promise<FastifyInstance> {
     config: loadConfig({
       NODE_ENV: "test",
       DATABASE_URL: "postgres://x",
-      MIGRATION_DATABASE_URL: "postgres://x",
       REQUEST_HASH_SECRET: "test-secret",
     }),
     db,
@@ -51,7 +50,7 @@ async function ready(db: Kysely<Database>): Promise<{ status: number; body: unkn
 
 describe("/ready against a real database", () => {
   it("a database with no migrations applied reports migrations pending", async () => {
-    expect(await ready(t.db)).toEqual({
+    expect(await ready(t.app.db)).toEqual({
       status: 503,
       body: { status: "not_ready", reason: "migrations pending" },
     });
@@ -74,7 +73,7 @@ describe("/ready against a real database", () => {
   });
 
   it("is ready once migrations are applied", async () => {
-    await migrateToLatest(t.url);
-    expect(await ready(t.db)).toEqual({ status: 200, body: { status: "ready" } });
+    await migrateToLatest(t.owner.url);
+    expect(await ready(t.app.db)).toEqual({ status: 200, body: { status: "ready" } });
   });
 });

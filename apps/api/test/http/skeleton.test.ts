@@ -43,7 +43,6 @@ async function make(
     ...loadConfig({
       NODE_ENV: "test",
       DATABASE_URL: "postgres://x",
-      MIGRATION_DATABASE_URL: "postgres://x",
       REQUEST_HASH_SECRET: "test-secret",
       DEV_STAND_IN_AUTH: "true",
       LOG_LEVEL: "debug",

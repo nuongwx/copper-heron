@@ -16,8 +16,8 @@ afterAll(() => stopTestDatabase(t));
 describe("database access", () => {
   it("every query adds to the request's database time", async () => {
     const dbMs = await runWithTimings(async () => {
-      await sql`select pg_sleep(0.02)`.execute(t.db);
-      await sql`select 1`.execute(t.db);
+      await sql`select pg_sleep(0.02)`.execute(t.app.db);
+      await sql`select 1`.execute(t.app.db);
       return currentTimings().dbMs;
     });
     expect(dbMs).toBeGreaterThanOrEqual(20);
@@ -25,7 +25,7 @@ describe("database access", () => {
 
   it("a failed query still adds to the request's database time", async () => {
     const { failure, dbMs } = await runWithTimings(async () => {
-      const failure: unknown = await sql`select pg_sleep(0.02)::text::int`.execute(t.db).then(
+      const failure: unknown = await sql`select pg_sleep(0.02)::text::int`.execute(t.app.db).then(
         () => null,
         (e: unknown) => e,
       );
@@ -36,7 +36,7 @@ describe("database access", () => {
   });
 
   it("a wait for a connection past the connect timeout is a busy error", async () => {
-    const pool = createPool(t.url, { max: 1, connectionTimeoutMillis: 50 });
+    const pool = createPool(t.app.url, { max: 1, connectionTimeoutMillis: 50 });
     const held = await pool.connect();
     try {
       const err: unknown = await pool.connect().then(

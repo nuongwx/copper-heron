@@ -18,14 +18,14 @@ interface CliRun {
   stderr: string;
 }
 
-function runCli(script: string, env: Record<string, string>): Promise<CliRun> {
+function runCli(script: string, env: Record<string, string | undefined>): Promise<CliRun> {
   const inherited = { ...process.env };
   delete inherited.ALLOW_DB_RESET;
   delete inherited.NODE_ENV;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["--import", "tsx", script], {
       cwd: apiFolder,
-      env: { ...inherited, MIGRATION_DATABASE_URL: t.url, ...env },
+      env: { ...inherited, MIGRATION_DATABASE_URL: t.owner.url, ...env },
     });
     let stdout = "";
     let stderr = "";
@@ -59,7 +59,9 @@ function expectSafeFailure(run: CliRun): void {
 }
 
 async function dealershipCount(): Promise<number> {
-  const { rows } = await sql<{ n: string }>`select count(*) as n from dealership`.execute(t.db);
+  const { rows } = await sql<{ n: string }>`select count(*) as n from dealership`.execute(
+    t.owner.db,
+  );
   return Number(rows[0]?.n);
 }
 
@@ -69,12 +71,12 @@ beforeAll(async () => {
     .raw(
       `create function leak_on_ddl() returns event_trigger language plpgsql as $$ ${raiseLeakyError()} $$`,
     )
-    .execute(t.db);
+    .execute(t.owner.db);
   await sql
     .raw(
       `create function leak_on_write() returns trigger language plpgsql as $$ ${raiseLeakyError()} $$`,
     )
-    .execute(t.db);
+    .execute(t.owner.db);
 });
 
 afterAll(() => stopTestDatabase(t));
@@ -84,13 +86,13 @@ describe("command-line failures", () => {
     "migrate prints a database error as its code, constraint and table only",
     async () => {
       await sql`create event trigger leak_on_ddl on ddl_command_start execute function leak_on_ddl()`.execute(
-        t.db,
+        t.owner.db,
       );
       try {
         expectSafeFailure(await runCli("src/db/migrate.ts", {}));
       } finally {
-        await sql`drop event trigger leak_on_ddl`.execute(t.db);
-        await migrateToLatest(t.url);
+        await sql`drop event trigger leak_on_ddl`.execute(t.owner.db);
+        await migrateToLatest(t.owner.url);
       }
     },
     CLI_TIMEOUT_MS,
@@ -100,12 +102,12 @@ describe("command-line failures", () => {
     "seed prints a database error as its code, constraint and table only",
     async () => {
       await sql`create trigger leak_on_insert before insert on dealer_group for each statement execute function leak_on_write()`.execute(
-        t.db,
+        t.owner.db,
       );
       try {
         expectSafeFailure(await runCli("src/seed/run.ts", {}));
       } finally {
-        await sql`drop trigger leak_on_insert on dealer_group`.execute(t.db);
+        await sql`drop trigger leak_on_insert on dealer_group`.execute(t.owner.db);
       }
       expect(await dealershipCount()).toBe(0);
     },
@@ -115,16 +117,16 @@ describe("command-line failures", () => {
   it(
     "reset prints a database error as its code, constraint and table only",
     async () => {
-      await seed(t.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
+      await seed(t.owner.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
       await sql`create trigger leak_on_truncate before truncate on dealer_group for each statement execute function leak_on_write()`.execute(
-        t.db,
+        t.owner.db,
       );
       try {
         expectSafeFailure(
           await runCli("src/seed/reset.ts", { ALLOW_DB_RESET: "true", NODE_ENV: "development" }),
         );
       } finally {
-        await sql`drop trigger leak_on_truncate on dealer_group`.execute(t.db);
+        await sql`drop trigger leak_on_truncate on dealer_group`.execute(t.owner.db);
       }
       expect(await dealershipCount()).toBe(3);
     },
@@ -132,11 +134,32 @@ describe("command-line failures", () => {
   );
 });
 
+describe("command-line database setting", () => {
+  for (const script of ["src/db/migrate.ts", "src/seed/run.ts", "src/seed/reset.ts"]) {
+    it(
+      `${script} refuses to run without MIGRATION_DATABASE_URL`,
+      async () => {
+        const run = await runCli(script, {
+          MIGRATION_DATABASE_URL: undefined,
+          ALLOW_DB_RESET: "true",
+          NODE_ENV: "development",
+        });
+        expect(run).toMatchObject({
+          exitCode: 1,
+          stdout: "",
+          stderr: "MIGRATION_DATABASE_URL is required\n",
+        });
+      },
+      CLI_TIMEOUT_MS,
+    );
+  }
+});
+
 describe("db:reset opt-in", () => {
   it(
     "refuses without ALLOW_DB_RESET and leaves every row",
     async () => {
-      await seed(t.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
+      await seed(t.owner.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
       const environments: Record<string, string>[] = [
         { NODE_ENV: "development" },
         { NODE_ENV: "test" },
@@ -158,7 +181,7 @@ describe("db:reset opt-in", () => {
   it(
     "refuses under NODE_ENV=production even with ALLOW_DB_RESET",
     async () => {
-      await seed(t.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
+      await seed(t.owner.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
       const run = await runCli("src/seed/reset.ts", {
         ALLOW_DB_RESET: "true",
         NODE_ENV: "production",
@@ -173,7 +196,7 @@ describe("db:reset opt-in", () => {
   it(
     "empties the tables with ALLOW_DB_RESET=true",
     async () => {
-      await seed(t.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
+      await seed(t.owner.db, Temporal.Instant.from("2026-12-16T10:00:00Z"));
       const run = await runCli("src/seed/reset.ts", { ALLOW_DB_RESET: "true" });
       expect(run).toMatchObject({ exitCode: 0, stderr: "" });
       expect(await dealershipCount()).toBe(0);

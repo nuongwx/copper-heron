@@ -4,7 +4,6 @@ import { ConfigError, loadConfig } from "../src/config.js";
 const base = {
   NODE_ENV: "development",
   DATABASE_URL: "postgres://app@localhost/app",
-  MIGRATION_DATABASE_URL: "postgres://migrator@localhost/app",
   REQUEST_HASH_SECRET: "s3cret",
 };
 
@@ -29,6 +28,14 @@ describe("loadConfig", () => {
       dbConnectTimeoutMs: 2000,
       telemetryShutdownTimeoutMs: 2000,
     });
+  });
+
+  it("needs no migration database url, which only the database command lines read", () => {
+    const config = loadConfig(base);
+    expect(config.databaseUrl).toBe("postgres://app@localhost/app");
+    expect(Object.keys(config).filter((key) => key.toLowerCase().includes("migration"))).toEqual(
+      [],
+    );
   });
 
   it("requires the request hash secret", () => {

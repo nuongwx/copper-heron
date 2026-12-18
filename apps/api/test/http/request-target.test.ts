@@ -32,7 +32,6 @@ async function listening(devStandInAuth: boolean): Promise<FastifyInstance> {
     ...loadConfig({
       NODE_ENV: "test",
       DATABASE_URL: "postgres://x",
-      MIGRATION_DATABASE_URL: "postgres://x",
       REQUEST_HASH_SECRET: "test-secret",
     }),
     devStandInAuth,

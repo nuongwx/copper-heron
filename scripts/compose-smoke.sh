@@ -9,6 +9,9 @@ readonly JAEGER=http://127.0.0.1:16686
 readonly PROJECT=booking-scheduler-smoke
 readonly SEEDED_STAFF_ID=80000000-0000-4000-8000-000000000001
 readonly UNKNOWN_STAFF_ID=80000000-0000-4000-8000-0000000000ff
+readonly APP_DATABASE_URL=postgresql://app:app@127.0.0.1:5432/app
+readonly SMOKE_GROUP_ID=10000000-0000-4000-8000-0000000000ff
+readonly INSUFFICIENT_PRIVILEGE=42501
 
 workdir=$(mktemp -d)
 readonly workdir
@@ -45,6 +48,39 @@ retry_for() {
     fi
     sleep 1
   done
+}
+
+psql_in_db() {
+  compose exec -T db psql --no-psqlrc --quiet --tuples-only --no-align \
+    --set=ON_ERROR_STOP=1 --set=VERBOSITY=verbose "$@" 2>&1
+}
+
+as_app() {
+  psql_in_db "$APP_DATABASE_URL" "$@"
+}
+
+as_owner() {
+  psql_in_db --username=owner --dbname=app "$@"
+}
+
+expect_refused_as_app() {
+  local action=$1 statement=$2 output
+  if output=$(as_app --command="$statement"); then
+    fail "the app user was allowed to $action"
+  fi
+  [[ $output == *"ERROR:  $INSUFFICIENT_PRIVILEGE:"* ]] ||
+    fail "the app user's $action failed without $INSUFFICIENT_PRIVILEGE: $output"
+  pass "the app user is refused $action: $(head -n 1 <<<"$output")"
+}
+
+api_sessions_belong_to_app() {
+  curl --silent --output /dev/null "$API/ready" || return 1
+  local users
+  users=$(as_owner --command="
+    select string_agg(distinct usename, ',') from pg_stat_activity
+    where backend_type = 'client backend' and datname = 'app' and pid <> pg_backend_pid()") ||
+    return 1
+  [[ $users == app ]]
 }
 
 status_of() {
@@ -97,6 +133,35 @@ seeded_status=$(status_of --header "x-dev-staff-id: $SEEDED_STAFF_ID" "$API/api/
 unknown_status=$(status_of --header "x-dev-staff-id: $UNKNOWN_STAFF_ID" "$API/api/nothing")
 [[ $unknown_status == 401 ]] || fail "unknown staff answered $unknown_status, expected 401"
 pass "the api finds seeded staff in the database (404 past the gate) and refuses unknown staff (401)"
+
+api_env=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api_container")
+if grep --quiet '^MIGRATION_DATABASE_URL=' <<<"$api_env"; then
+  fail "the api container's environment carries MIGRATION_DATABASE_URL"
+fi
+grep --quiet '^DATABASE_URL=postgres://app:' <<<"$api_env" ||
+  fail "the api container's DATABASE_URL does not sign in as the app user"
+pass "the api container's environment has DATABASE_URL as the app user and no MIGRATION_DATABASE_URL"
+
+retry_for 10 api_sessions_belong_to_app || fail "the api's database sessions are not all the app user's"
+pass "every api database session belongs to the app user"
+
+role=$(as_app --command="select current_user || ' superuser=' || rolsuper from pg_roles where rolname = current_user") ||
+  fail "the app user could not sign in: $role"
+[[ $role == "app superuser=false" ]] || fail "the app user's role reads $role"
+pass "the app user signs in with a password and is not a superuser ($role)"
+
+expect_refused_as_app "create table" "create table smoke_intruder (id int)"
+expect_refused_as_app "create temporary table" "create temporary table smoke_intruder (id int)"
+expect_refused_as_app "alter table" "alter table dealer_group add column smoke_intruder int"
+expect_refused_as_app "delete" "delete from audit_entry"
+expect_refused_as_app "truncate" "truncate table audit_entry"
+
+written=$(as_app \
+  --command="insert into dealer_group (id, name, region) values ('$SMOKE_GROUP_ID', 'Smoke check', 'uk')" \
+  --command="select name from dealer_group where id = '$SMOKE_GROUP_ID'") ||
+  fail "the app user could not insert and read back a row: $written"
+[[ $written == "Smoke check" ]] || fail "the app user read back $written, expected Smoke check"
+pass "the app user inserted a dealer group and read it back ($written)"
 
 compose run --rm --no-deps migrate >/dev/null || fail "a second migrate and seed run failed"
 pass "a second migrate and seed run on the seeded database exited 0"

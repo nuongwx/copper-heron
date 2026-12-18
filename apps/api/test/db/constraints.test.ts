@@ -35,7 +35,7 @@ const ids = {
 };
 
 async function insertFixtures(): Promise<void> {
-  const { db } = t;
+  const { db } = t.owner;
   await db
     .insertInto("dealer_group")
     .values([
@@ -164,7 +164,7 @@ function unbuiltStatus(status: string): AppointmentStatus {
 }
 
 function insert(row: Insertable<AppointmentTable>) {
-  return t.db.insertInto("appointment").values(row).returning("id").executeTakeFirstOrThrow();
+  return t.owner.db.insertInto("appointment").values(row).returning("id").executeTakeFirstOrThrow();
 }
 
 const elsewhere = {
@@ -181,12 +181,12 @@ beforeAll(async () => {
 afterAll(() => stopTestDatabase(t));
 
 beforeEach(async () => {
-  await t.db.deleteFrom("audit_entry").execute();
-  await t.db.deleteFrom("appointment_vehicle_copy").execute();
-  await t.db.deleteFrom("appointment_cancellation").execute();
-  await t.db.deleteFrom("blocked_time").execute();
-  await t.db.deleteFrom("appointment_party").execute();
-  await t.db.deleteFrom("appointment").execute();
+  await t.owner.db.deleteFrom("audit_entry").execute();
+  await t.owner.db.deleteFrom("appointment_vehicle_copy").execute();
+  await t.owner.db.deleteFrom("appointment_cancellation").execute();
+  await t.owner.db.deleteFrom("blocked_time").execute();
+  await t.owner.db.deleteFrom("appointment_party").execute();
+  await t.owner.db.deleteFrom("appointment").execute();
 });
 
 describe("appointment constraints", () => {
@@ -224,7 +224,7 @@ describe("appointment constraints", () => {
     const sameBay = { ...elsewhere, bay_id: ids.bay };
     await insert(booking({ status: "arrived" }));
     await expect(insert(booking(sameBay))).rejects.toMatchObject({ code: "23P01" });
-    await t.db.deleteFrom("appointment").execute();
+    await t.owner.db.deleteFrom("appointment").execute();
     await insert(booking({ status: "completed" }));
     await expect(insert(booking(sameBay))).rejects.toMatchObject({ code: "23P01" });
   });
@@ -266,7 +266,7 @@ describe("appointment constraints", () => {
   it("customer from another dealer group cannot be linked", async () => {
     const { id } = await insert(booking());
     await expect(
-      t.db
+      t.owner.db
         .insertInto("appointment_party")
         .values({
           appointment_id: id,
@@ -281,7 +281,7 @@ describe("appointment constraints", () => {
 
 describe("staff dealership constraints", () => {
   function link(dealerGroupId: string, dealershipId: string) {
-    return t.db
+    return t.owner.db
       .insertInto("staff_dealership")
       .values({ dealer_group_id: dealerGroupId, staff_id: ids.staff, dealership_id: dealershipId })
       .execute();
@@ -305,7 +305,7 @@ describe("staff dealership constraints", () => {
 
 describe("staff references stay inside the dealer group", () => {
   function cancel(appointmentId: string, dealerGroupId: string, staffId: string) {
-    return t.db
+    return t.owner.db
       .insertInto("appointment_cancellation")
       .values({
         appointment_id: appointmentId,
@@ -318,7 +318,7 @@ describe("staff references stay inside the dealer group", () => {
   }
 
   function audit(dealerGroupId: string, actorStaffId: string) {
-    return t.db
+    return t.owner.db
       .insertInto("audit_entry")
       .values({
         dealer_group_id: dealerGroupId,
@@ -368,19 +368,19 @@ describe("staff references stay inside the dealer group", () => {
     const { rows } = await sql<{ is_nullable: string }>`
       select is_nullable from information_schema.columns
       where table_name = 'audit_entry' and column_name = 'dealer_group_id'
-    `.execute(t.db);
+    `.execute(t.owner.db);
     expect(rows).toEqual([{ is_nullable: "NO" }]);
     const constraints = await sql<{ name: string }>`
       select conname as name from pg_constraint
       where conrelid = 'audit_entry'::regclass and confrelid = 'dealer_group'::regclass
-    `.execute(t.db);
+    `.execute(t.owner.db);
     expect(constraints.rows).toEqual([{ name: "audit_entry_dealer_group_id_fkey" }]);
   });
 });
 
 describe("blocked time constraints", () => {
   function block(row: Partial<Insertable<BlockedTimeTable>>) {
-    return t.db
+    return t.owner.db
       .insertInto("blocked_time")
       .values({
         dealership_id: ids.dealership,
@@ -435,7 +435,7 @@ describe("blocked time constraints", () => {
 describe("people and vehicle constraints", () => {
   it("a contact for another dealer group's customer is refused", async () => {
     const contact = (dealerGroupId: string) =>
-      t.db
+      t.owner.db
         .insertInto("customer_contact")
         .values({
           customer_id: ids.customer,
@@ -456,7 +456,7 @@ describe("people and vehicle constraints", () => {
 
   it("an identifier for another dealer group's vehicle is refused", async () => {
     const identifier = (dealerGroupId: string) =>
-      t.db
+      t.owner.db
         .insertInto("vehicle_identifier")
         .values({
           vehicle_id: ids.vehicle,
@@ -479,7 +479,7 @@ describe("range checks", () => {
   it("opening hours close after they open", async () => {
     for (const closes of ["08:00", "07:59"]) {
       await expect(
-        t.db
+        t.owner.db
           .insertInto("opening_hours")
           .values({ dealership_id: ids.dealership, iso_weekday: 1, opens: "08:00", closes })
           .execute(),
@@ -490,7 +490,7 @@ describe("range checks", () => {
   it("a shift ends after it starts", async () => {
     for (const ends of ["09:00", "08:59"]) {
       await expect(
-        t.db
+        t.owner.db
           .insertInto("technician_shift")
           .values({ technician_id: ids.technician, iso_weekday: 1, starts: "09:00", ends })
           .execute(),
@@ -501,7 +501,7 @@ describe("range checks", () => {
   it("service_type duration_minutes is positive", async () => {
     for (const durationMinutes of [0, -15]) {
       await expect(
-        t.db
+        t.owner.db
           .insertInto("service_type")
           .values({
             code: `zero-${String(durationMinutes)}`,
@@ -520,7 +520,7 @@ describe("range checks", () => {
 
   it("a qualification ends on or after it starts", async () => {
     const qualify = (validTo: string) =>
-      t.db
+      t.owner.db
         .insertInto("qualification")
         .values({
           technician_id: ids.technician,
@@ -538,7 +538,7 @@ describe("range checks", () => {
 
   it("a dealership's slot length and horizon are positive", async () => {
     const dealership = (slotMinutes: number, horizonDays: number) =>
-      t.db
+      t.owner.db
         .insertInto("dealership")
         .values({
           dealer_group_id: ids.group,
@@ -564,7 +564,7 @@ describe("vehicle copy constraints", () => {
   it("a copied identifier type outside the identifier types is refused", async () => {
     const { id } = await insert(booking());
     const copy = (position: number, type: string) =>
-      t.db
+      t.owner.db
         .insertInto("appointment_vehicle_copy")
         .values({
           appointment_id: id,
