@@ -1,0 +1,208 @@
+import type { Appointment, DayBoard, Dealership, ServiceType } from "@app/contract";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, type RenderResult } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { vi, type Mock } from "vitest";
+import { App } from "../src/App.js";
+
+export const RIVERSIDE: Dealership = {
+  id: "20000000-0000-4000-8000-000000000001",
+  name: "Riverside",
+  timeZone: "Europe/London",
+  countryCode: "GB",
+  slotMinutes: 15,
+};
+
+export const HILLTOP: Dealership = {
+  id: "20000000-0000-4000-8000-000000000002",
+  name: "Hilltop",
+  timeZone: "Europe/London",
+  countryCode: "GB",
+  slotMinutes: 15,
+};
+
+export const OIL: ServiceType = {
+  id: "50000000-0000-4000-8000-000000000001",
+  code: "OIL",
+  name: "Oil change",
+  durationMinutes: 30,
+};
+
+export const ALIGNMENT: ServiceType = {
+  id: "50000000-0000-4000-8000-000000000003",
+  code: "ALIGN",
+  name: "Wheel alignment",
+  durationMinutes: 45,
+};
+
+export const BAYS = [
+  { id: "60000000-0000-4000-8000-000000000004", name: "Alignment 1" },
+  { id: "60000000-0000-4000-8000-000000000001", name: "Lift 1" },
+];
+
+export const TECHNICIANS = [
+  { id: "70000000-0000-4000-8000-000000000001", displayName: "Ana" },
+  { id: "70000000-0000-4000-8000-000000000002", displayName: "Ben" },
+];
+
+export const BOOKING_DATE = "2027-01-14";
+
+export function appointmentAt(
+  localStart: string,
+  localEnd: string,
+  overrides: Partial<Appointment> = {},
+): Appointment {
+  return {
+    id: "a0000000-0000-4000-8000-000000000001",
+    dealershipId: RIVERSIDE.id,
+    serviceTypeId: ALIGNMENT.id,
+    vehicleId: "b0000000-0000-4000-8000-000000000001",
+    bay: BAYS[0],
+    technician: TECHNICIANS[0],
+    localStart,
+    localEnd,
+    timeZone: RIVERSIDE.timeZone,
+    startsAt: `${localStart}:00Z`,
+    endsAt: `${localEnd}:00Z`,
+    status: "confirmed",
+    contact: { name: "Jo Bloggs", email: "jo@example.test", phone: null },
+    createdAt: "2027-01-10T12:00:00Z",
+    ...overrides,
+  };
+}
+
+export interface BookingCall {
+  key: string | null;
+  body: unknown;
+}
+
+export interface FakeApi {
+  bookings: BookingCall[];
+  boardDates: string[];
+  boardDealerships: string[];
+  cancels: { id: string; body: unknown }[];
+  appointments: Appointment[];
+}
+
+export function createFakeApi(): FakeApi {
+  return { bookings: [], boardDates: [], boardDealerships: [], cancels: [], appointments: [] };
+}
+
+export function referenceHandlers(api: FakeApi) {
+  return [
+    http.get("/api/dealerships", () => HttpResponse.json([RIVERSIDE, HILLTOP])),
+    http.get("/api/dealerships/:id/service-types", () => HttpResponse.json([OIL, ALIGNMENT])),
+    http.get("/api/dealerships/:id/availability", ({ request }) => {
+      const url = new URL(request.url);
+      return HttpResponse.json({
+        dealershipId: RIVERSIDE.id,
+        serviceTypeId: url.searchParams.get("serviceTypeId"),
+        date: url.searchParams.get("date"),
+        timeZone: RIVERSIDE.timeZone,
+        starts: [
+          { localTime: "09:30", capacity: 1 },
+          { localTime: "10:00", capacity: 2 },
+        ],
+      });
+    }),
+    http.get("/api/appointments", ({ request }) => {
+      const search = new URL(request.url).searchParams;
+      const date = search.get("date") ?? "";
+      api.boardDates.push(date);
+      api.boardDealerships.push(search.get("dealershipId") ?? "");
+      const board: DayBoard = {
+        dealershipId: RIVERSIDE.id,
+        date,
+        timeZone: RIVERSIDE.timeZone,
+        bays: BAYS,
+        technicians: TECHNICIANS,
+        appointments: api.appointments.filter((a) => a.localStart.startsWith(date)),
+      };
+      return HttpResponse.json(board);
+    }),
+  ];
+}
+
+export async function recordBooking(api: FakeApi, request: Request): Promise<void> {
+  api.bookings.push({
+    key: request.headers.get("idempotency-key"),
+    body: await request.json(),
+  });
+}
+
+export function problemResponse(status: number, code: string, extensions: object = {}): Response {
+  return new HttpResponse(
+    JSON.stringify({
+      type: "about:blank",
+      title: code,
+      status,
+      detail: code,
+      code,
+      requestId: `req-${code}`,
+      ...extensions,
+    }),
+    { status, headers: { "content-type": "application/problem+json; charset=utf-8" } },
+  );
+}
+
+export function renderApp(bookingTimeoutMs?: number): RenderResult {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <App bookingTimeoutMs={bookingTimeoutMs} />
+    </QueryClientProvider>,
+  );
+}
+
+export function bookingForm(): HTMLFormElement {
+  const form = screen.getByRole("form", { name: "New booking" });
+  if (!(form instanceof HTMLFormElement)) throw new Error("booking form is not a form");
+  return form;
+}
+
+export function formControls(): (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] {
+  return [
+    ...bookingForm().querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+      "input, select, button",
+    ),
+  ];
+}
+
+export function inputByLabel(label: string): HTMLInputElement {
+  const element = screen.getByLabelText(label);
+  if (!(element instanceof HTMLInputElement)) throw new Error(`${label} is not an input`);
+  return element;
+}
+
+export async function fillValidBooking(time = "09:30"): Promise<void> {
+  await screen.findByRole("option", { name: "Wheel alignment" });
+  fireEvent.change(screen.getByLabelText("Service type"), { target: { value: ALIGNMENT.id } });
+  fireEvent.change(screen.getByLabelText("Date"), { target: { value: BOOKING_DATE } });
+  fireEvent.change(screen.getByLabelText("Start time"), { target: { value: time } });
+  fireEvent.change(screen.getByLabelText("Identifier 1 type"), { target: { value: "plate" } });
+  fireEvent.change(screen.getByLabelText("Identifier 1 value"), { target: { value: "AB12 CDE" } });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Jo Bloggs" } });
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "jo@example.test" } });
+}
+
+export function expectedBody(localTime: string) {
+  return {
+    dealershipId: RIVERSIDE.id,
+    serviceTypeId: ALIGNMENT.id,
+    localStart: `${BOOKING_DATE}T${localTime}`,
+    vehicle: { identifiers: [{ type: "plate", value: "AB12 CDE" }] },
+    contact: { name: "Jo Bloggs", email: "jo@example.test" },
+  };
+}
+
+export function submitBooking(): void {
+  fireEvent.click(screen.getByRole("button", { name: "Book" }));
+}
+
+export function installScrollSpy(): Mock<(arg?: boolean | ScrollIntoViewOptions) => void> {
+  const spy = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+  Element.prototype.scrollIntoView = spy;
+  return spy;
+}

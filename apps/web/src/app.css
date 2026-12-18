@@ -31,7 +31,7 @@ body {
 
 .app-panels {
   display: grid;
-  grid-template-columns: minmax(18rem, 1fr) minmax(24rem, 2fr) minmax(20rem, 1fr);
+  grid-template-columns: minmax(22rem, 1.15fr) minmax(26rem, 1.85fr) minmax(18rem, 1fr);
   gap: 1rem;
   padding: 1rem;
   align-items: start;
@@ -48,4 +48,345 @@ body {
 .panel h2 {
   margin-top: 0;
   font-size: 1rem;
+}
+
+:focus-visible {
+  outline: 2px solid #0969da;
+  outline-offset: 2px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+input,
+select {
+  padding: 0.3rem 0.4rem;
+  border: 1px solid #8c959f;
+  border-radius: 4px;
+  background: #ffffff;
+  color: inherit;
+  min-width: 0;
+}
+
+input:disabled,
+select:disabled,
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+[aria-invalid="true"] {
+  border-color: #cf222e;
+}
+
+button {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid #8c959f;
+  border-radius: 4px;
+  background: #f6f8fa;
+  color: inherit;
+  cursor: pointer;
+}
+
+button.primary {
+  background: #1f6feb;
+  border-color: #1f6feb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+button.danger {
+  background: #cf222e;
+  border-color: #cf222e;
+  color: #ffffff;
+}
+
+button.quiet {
+  background: transparent;
+}
+
+fieldset {
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  margin: 0;
+  padding: 0.5rem 0.75rem 0.75rem;
+  min-width: 0;
+}
+
+legend {
+  font-weight: 600;
+  padding: 0 0.25rem;
+}
+
+.booking-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.field.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.field.grow input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.field.checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.field-row,
+.identifier-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.identifier-row {
+  flex-wrap: nowrap;
+  margin-bottom: 0.5rem;
+}
+
+.identifier-row .field:first-child {
+  flex: 0 0 8rem;
+}
+
+.identifier-row .remove {
+  padding: 0.3rem 0.55rem;
+}
+
+.identifier-row .field select {
+  width: 100%;
+}
+
+.contact-pair {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.contact-pair .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.contact {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.hint {
+  margin: 0;
+  color: #57606a;
+  font-size: 0.875rem;
+}
+
+.field-error {
+  margin: 0;
+  color: #cf222e;
+  font-size: 0.875rem;
+}
+
+.chip-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.chip {
+  padding: 0.2rem 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip[aria-pressed="true"] {
+  background: #ddf4ff;
+  border-color: #0969da;
+}
+
+.announcement {
+  margin: 0.75rem 0;
+  min-height: 1.25rem;
+}
+
+.announcement:empty {
+  margin: 0;
+}
+
+.announcement.warning:not(:empty) {
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid #bf8700;
+  background: #fff8c5;
+}
+
+.announcement.success:not(:empty) {
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid #1a7f37;
+  background: #dafbe1;
+}
+
+.alternatives h3,
+.booking-made h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.9375rem;
+}
+
+.alternatives,
+.booking-made {
+  margin-bottom: 0.75rem;
+}
+
+.booking-made dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+}
+
+.booking-made dt {
+  color: #57606a;
+}
+
+.booking-made dd {
+  margin: 0;
+}
+
+.axis-toggle {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  border: none;
+  padding: 0;
+}
+
+.axis-toggle legend {
+  float: left;
+  padding: 0;
+  margin-right: 0.5rem;
+}
+
+.axis-toggle label {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.board-scroll {
+  overflow-x: auto;
+}
+
+.board-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-table caption {
+  text-align: left;
+  padding-bottom: 0.5rem;
+  color: #57606a;
+}
+
+.board-table th,
+.board-table td {
+  border: 1px solid #d0d7de;
+  padding: 0.375rem;
+  vertical-align: top;
+  text-align: left;
+}
+
+.board-table thead th {
+  background: #f6f8fa;
+}
+
+.board-table th[scope="row"] {
+  width: 4rem;
+  white-space: nowrap;
+}
+
+.appointment {
+  border-left: 4px solid #1f6feb;
+  background: #f6f8fa;
+  padding: 0.375rem 0.5rem;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.appointment + .appointment {
+  margin-top: 0.375rem;
+}
+
+.appointment p {
+  margin: 0;
+}
+
+.appointment-time {
+  font-weight: 600;
+}
+
+.appointment-meta,
+.appointment-status {
+  font-size: 0.875rem;
+  color: #57606a;
+}
+
+.appointment.status-cancelled {
+  border-left-color: #8c959f;
+  color: #57606a;
+}
+
+.appointment.status-cancelled .appointment-time {
+  text-decoration: line-through;
+}
+
+.cancel-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.appointment > button {
+  align-self: flex-start;
+}
+
+.cancel-actions {
+  display: flex;
+  gap: 0.375rem;
+}
+
+.board-view {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.outcome:focus {
+  outline: none;
+}
+
+.outcome:focus-visible {
+  outline: 2px solid #0969da;
+  outline-offset: 4px;
 }
