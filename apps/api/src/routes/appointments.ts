@@ -13,7 +13,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { findAppointmentRow, toAppointment } from "../booking/appointment-view.js";
 import { book, type BookDeps, type BookResult } from "../booking/book.js";
-import { cancel, type CancelResult } from "../booking/cancel.js";
+import { cancel } from "../booking/cancel.js";
 import { loadDayBoard } from "../booking/day-board.js";
 import { problem } from "../http/problem.js";
 import { requireDealershipAccess } from "./reference.js";
@@ -25,10 +25,6 @@ type ProblemStatus = 400 | 404 | 409 | 422 | 503;
 
 function createdAppointment(result: BookResult): Appointment | null {
   return result.status === 201 ? (result.body as Appointment) : null;
-}
-
-function cancelledAppointment(result: CancelResult): Appointment | null {
-  return result.status === 200 ? (result.body as Appointment) : null;
 }
 
 export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps): void {
@@ -87,15 +83,11 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
         reason: request.body.reason,
         requestId: request.id,
       });
-      const cancelled = cancelledAppointment(result);
-      if (cancelled !== null) return reply.code(200).send(cancelled);
-      if ("retryAfterSeconds" in result && result.retryAfterSeconds !== undefined) {
+      if (result.status === 200) return reply.code(200).send(result.body);
+      if (result.retryAfterSeconds !== undefined) {
         reply.header("retry-after", String(result.retryAfterSeconds));
       }
-      return reply
-        .code(result.status as 404 | 409 | 503)
-        .type("application/problem+json")
-        .send(result.body);
+      return reply.code(result.status).type("application/problem+json").send(result.body);
     },
   );
 

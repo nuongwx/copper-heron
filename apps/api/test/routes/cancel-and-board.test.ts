@@ -221,22 +221,48 @@ async function cancelAudits(id: string) {
     .execute();
 }
 
-async function shiftAppointment(id: string, localStart: string, timeZone: string): Promise<void> {
+async function moveAppointment(id: string, start: Temporal.ZonedDateTime): Promise<void> {
   const row = await t.owner.db
     .selectFrom("appointment")
     .select(sql<number>`extract(epoch from ends_at - starts_at)::int`.as("seconds"))
     .where("id", "=", id)
     .executeTakeFirstOrThrow();
-  const start = Temporal.PlainDateTime.from(localStart).toZonedDateTime(timeZone);
   await t.owner.db
     .updateTable("appointment")
     .set({
-      local_start: localStart,
+      local_start: start.toPlainDateTime().toString({ smallestUnit: "minute" }),
       starts_at: start.toInstant().toString(),
-      ends_at: start.add({ seconds: row.seconds }).toInstant().toString(),
+      ends_at: start.toInstant().add({ seconds: row.seconds }).toString(),
     })
     .where("id", "=", id)
     .execute();
+}
+
+async function shiftAppointment(id: string, localStart: string, timeZone: string): Promise<void> {
+  await moveAppointment(id, Temporal.PlainDateTime.from(localStart).toZonedDateTime(timeZone));
+}
+
+async function moveAppointmentToInstant(id: string, instant: string): Promise<void> {
+  await moveAppointment(id, Temporal.Instant.from(instant).toZonedDateTimeISO("Europe/London"));
+}
+
+interface HeldRow {
+  release(): Promise<void>;
+}
+
+async function holdForUpdate(table: "appointment" | "staff_member", id: string): Promise<HeldRow> {
+  const client = await t.owner.pool.connect();
+  await client.query("begin");
+  await client.query(`select id from ${table} where id = $1 for update`, [id]);
+  let released = false;
+  return {
+    async release() {
+      if (released) return;
+      released = true;
+      await client.query("rollback");
+      client.release();
+    },
+  };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -316,6 +342,67 @@ describe("POST /api/appointments/:id/cancel", () => {
     expect(await statusOf(appointment.id)).toBe("confirmed");
     expect(await cancellationRows(appointment.id)).toEqual([]);
     expect(await cancelAudits(appointment.id)).toEqual([]);
+  });
+
+  it("cancel by staff of another dealer group is 404 and changes nothing", async () => {
+    const appointment = await booked();
+    const res = await cancel(appointment.id, "not my group", LINH_ID);
+    expect(res.statusCode).toBe(404);
+    expect(res.json<Problem>()).toMatchObject({
+      code: "NOT_FOUND",
+      detail: "Appointment not found",
+    });
+    expect(await statusOf(appointment.id)).toBe("confirmed");
+    expect(await cancellationRows(appointment.id)).toEqual([]);
+    expect(await cancelAudits(appointment.id)).toEqual([]);
+  });
+
+  it("cancel by staff without access does not wait on the row lock", async () => {
+    const appointment = await booked({ dealershipId: HILLTOP_ID });
+    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
+    const held = await holdForUpdate("appointment", appointment.id);
+    try {
+      const started = performance.now();
+      const res = await cancel(appointment.id, "not mine", SAM_ID, cappedApp);
+      const elapsed = performance.now() - started;
+      expect(res.statusCode).toBe(404);
+      expect(res.json<Problem>().detail).toBe("Appointment not found");
+      expect(elapsed).toBeLessThan(1000);
+    } finally {
+      await held.release();
+    }
+    expect(await statusOf(appointment.id)).toBe("confirmed");
+  });
+
+  it("after waiting on the row a cancel gets only the time left for its later statements", async () => {
+    const appointment = await booked();
+    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
+    const rowHeld = await holdForUpdate("appointment", appointment.id);
+    const staffHeld = await holdForUpdate("staff_member", RILEY_ID);
+    const giveUp = setTimeout(() => {
+      void rowHeld.release();
+      void staffHeld.release();
+    }, 4000);
+    try {
+      const started = performance.now();
+      const pending = cancel(appointment.id, "late", RILEY_ID, cappedApp);
+      await waitUntilSomeLockWaits();
+      await sleep(1000 - (performance.now() - started));
+      await rowHeld.release();
+      const res = await pending;
+      const elapsed = performance.now() - started;
+      expect(res.statusCode).toBe(503);
+      expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
+      expect(["1", "2"]).toContain(res.headers["retry-after"]);
+      expect(elapsed).toBeGreaterThanOrEqual(1400);
+      expect(elapsed).toBeLessThan(2000);
+    } finally {
+      clearTimeout(giveUp);
+      await rowHeld.release();
+      await staffHeld.release();
+    }
+    expect(await statusOf(appointment.id)).toBe("confirmed");
+    expect(await cancellationRows(appointment.id)).toEqual([]);
   });
 
   it("cancel by staff without access to an already cancelled booking is 404", async () => {
@@ -523,6 +610,43 @@ describe("GET /api/appointments?dealershipId&date", () => {
     const nextBoard = (await getBoard(DISTRICT_7_ID, THURSDAY, LINH_ID)).json<DayBoardBody>();
     expect(nextBoard.appointments.map((a) => a.id)).toEqual([nextDay.id]);
     expect(nextBoard.appointments[0].startsAt).toBe("2027-01-13T23:30:00Z");
+  });
+
+  it("day board on the autumn clock change covers 25 hours and shows local start and end", async () => {
+    const made = [];
+    for (const time of ["09:00", "10:00", "11:00", "13:00", "14:00"]) {
+      made.push(await booked({ localStart: `${WEDNESDAY}T${time}` }));
+    }
+    const [beforeDay, firstHour, repeatedHour, lastHour, afterDay] = made;
+    await moveAppointmentToInstant(beforeDay.id, "2027-10-30T22:30:00Z");
+    await moveAppointmentToInstant(firstHour.id, "2027-10-30T23:30:00Z");
+    await moveAppointmentToInstant(repeatedHour.id, "2027-10-31T00:30:00Z");
+    await moveAppointmentToInstant(lastHour.id, "2027-10-31T23:30:00Z");
+    await moveAppointmentToInstant(afterDay.id, "2027-11-01T00:15:00Z");
+
+    const res = await getBoard(RIVERSIDE_ID, "2027-10-31");
+    expect(res.statusCode).toBe(200);
+    const board = res.json<DayBoardBody>();
+    expect(board.timeZone).toBe("Europe/London");
+    expect(board.appointments.map((a) => a.id)).toEqual([
+      firstHour.id,
+      repeatedHour.id,
+      lastHour.id,
+    ]);
+    expect(board.appointments.map((a) => [a.localStart, a.localEnd, a.startsAt])).toEqual([
+      ["2027-10-31T00:30", "2027-10-31T01:15", "2027-10-30T23:30:00Z"],
+      ["2027-10-31T01:30", "2027-10-31T01:15", "2027-10-31T00:30:00Z"],
+      ["2027-10-31T23:30", "2027-11-01T00:15", "2027-10-31T23:30:00Z"],
+    ]);
+
+    const dayBefore = (await getBoard(RIVERSIDE_ID, "2027-10-30")).json<DayBoardBody>();
+    expect(dayBefore.appointments.map((a) => [a.id, a.localStart])).toEqual([
+      [beforeDay.id, "2027-10-30T23:30"],
+    ]);
+    const dayAfter = (await getBoard(RIVERSIDE_ID, "2027-11-01")).json<DayBoardBody>();
+    expect(dayAfter.appointments.map((a) => [a.id, a.localStart])).toEqual([
+      [afterDay.id, "2027-11-01T00:15"],
+    ]);
   });
 
   it("day board of a dealership the staff cannot see is 404", async () => {

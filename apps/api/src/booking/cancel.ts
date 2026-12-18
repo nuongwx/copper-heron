@@ -1,4 +1,4 @@
-import type { Appointment, ErrorCode, Problem } from "@app/contract";
+import { errorStatus, type Appointment, type Problem } from "@app/contract";
 import { sql, type ControlledTransaction } from "kysely";
 import { writeAudit } from "../audit/audit.js";
 import type { Database } from "../db/schema.js";
@@ -16,8 +16,15 @@ export interface CancelCommand {
   requestId: string;
 }
 
+type CancelProblemCode = "NOT_FOUND" | "STATE_CHANGED" | "RESOURCE_BUSY";
+
 export type CancelResult =
-  { status: 200; body: Appointment } | { status: number; body: Problem; retryAfterSeconds?: 1 | 2 };
+  | { status: 200; body: Appointment }
+  | {
+      status: (typeof errorStatus)[CancelProblemCode];
+      body: Problem;
+      retryAfterSeconds?: 1 | 2;
+    };
 
 type Trx = ControlledTransaction<Database>;
 
@@ -25,14 +32,13 @@ const CHANNEL = "staff";
 
 function problemResult(
   cmd: CancelCommand,
-  code: ErrorCode,
+  code: CancelProblemCode,
   detail: string,
   retryAfterSeconds?: 1 | 2,
 ): CancelResult {
+  const status = errorStatus[code];
   const body = problemBody(code, detail, cmd.requestId);
-  return retryAfterSeconds === undefined
-    ? { status: body.status, body }
-    : { status: body.status, body, retryAfterSeconds };
+  return retryAfterSeconds === undefined ? { status, body } : { status, body, retryAfterSeconds };
 }
 
 async function cancelConfirmed(
@@ -84,9 +90,15 @@ async function recordCancellation(
   });
 }
 
-async function decide(trx: Trx, deps: BookDeps, cmd: CancelCommand): Promise<CancelResult> {
+async function decide(
+  trx: Trx,
+  deps: BookDeps,
+  cmd: CancelCommand,
+  deadline: Deadline,
+): Promise<CancelResult> {
   const cancelled = await cancelConfirmed(trx, cmd);
   if (cancelled !== undefined) {
+    await deadline.applyTo(trx);
     await recordCancellation(trx, deps, cmd, cancelled.dealer_group_id);
   }
   const row = await findAppointmentRow(trx, cmd.appointmentId);
@@ -117,7 +129,7 @@ export async function cancel(deps: BookDeps, cmd: CancelCommand): Promise<Cancel
   try {
     trx = await deps.db.startTransaction().setIsolationLevel("read committed").execute();
     await deadline.applyTo(trx);
-    const result = await decide(trx, deps, cmd);
+    const result = await decide(trx, deps, cmd, deadline);
     if (result.status === 200) await trx.commit().execute();
     else await trx.rollback().execute();
     return result;
