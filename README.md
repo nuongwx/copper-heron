@@ -41,11 +41,17 @@ Compose builds one image, runs migrations and seed data, then starts the API. Ev
 
 The seed data has two dealer groups and three dealerships (two in `Europe/London`, one in `Asia/Ho_Chi_Minh`), with bays, technicians, shifts, a technician absence, a bay outage and a closure day. Staff members: Riley (two London dealerships), Sam (one), Linh (Ho Chi Minh). Only one technician and one bay can do a wheel alignment at Riverside, so an alignment slot has capacity 1.
 
-`docker compose run migrate` needs the image, so run `docker compose up --build` first. If you created a local database from an earlier version of this repo, recreate it: `docker compose down -v`.
+`docker compose run --rm migrate` needs the image, so run `docker compose up --build` first. If you created a local database from an earlier version of this repo, recreate it: `docker compose down -v`.
 
 ### Who is asking: the dev stand-in header
 
-Staff login is not built yet. In its place every `/api` request carries `x-dev-staff-id: <seeded staff UUID>`; the web app's staff picker sends it. The API accepts the header only when `DEV_STAND_IN_AUTH=true` and refuses to start if that is set with `NODE_ENV=production`. Audit entries and logs take "who" from it, so a real login later only swaps the source.
+Staff login is not built yet. In its place every `/api` request carries `x-dev-staff-id: <seeded staff UUID>`; the web app's staff picker sends it. The seeded ids are Riley `80000000-0000-4000-8000-000000000001`, Sam `…0002`, Linh `…0003`:
+
+```sh
+curl -H 'x-dev-staff-id: 80000000-0000-4000-8000-000000000001' http://127.0.0.1:3000/api/dealerships
+```
+
+Without the header, or with an unknown id, every `/api` request answers 401. The API accepts the header only when `DEV_STAND_IN_AUTH=true` and refuses to start if that is set with `NODE_ENV=production`. Audit entries and logs take "who" from it, so a real login later only swaps the source.
 
 ### Database users
 
@@ -54,15 +60,20 @@ Staff login is not built yet. In its place every `/api` request carries `x-dev-s
 
 ## Develop locally
 
+Stop the full compose stack first (`docker compose down`); the dev API also uses port 3000.
+
 ```sh
 pnpm install
+pnpm build:contract              # the API scripts import the built contract
 docker compose up -d db          # Postgres on 127.0.0.1:55432
 pnpm --filter @app/api db:migrate
 pnpm --filter @app/api db:seed
 pnpm dev                         # contract watch, API on :3000 (tsx), web on Vite with /api proxied
 ```
 
-`.env.example` lists the settings. `ALLOW_DB_RESET=true pnpm --filter @app/api db:reset` empties every table (it refuses without the flag and always under `NODE_ENV=production`). `SERVER_TIMING=true` adds `Server-Timing: db;dur=…, lock;dur=…` to responses.
+Open the web app at http://localhost:5173 (Vite). In dev the API on :3000 serves only `/api`, `/docs`, `/health` and `/ready`.
+
+`.env.example` lists the settings with their dev values; nothing reads a `.env` file, the package scripts and compose set them. `ALLOW_DB_RESET=true pnpm --filter @app/api db:reset` empties every table (it refuses without the flag and always under `NODE_ENV=production`). `SERVER_TIMING=true` adds `Server-Timing: db;dur=…, lock;dur=…` to responses.
 
 ## Tests
 
@@ -84,7 +95,7 @@ The API tests run under `TZ=Pacific/Kiritimati` so nothing passes by relying on 
 
 ## See the concurrency for yourself
 
-With `docker compose up` running (the default project, so the database is on 127.0.0.1:55432):
+With `docker compose up` running (the API on :3000, the database published on 127.0.0.1:55432):
 
 ```sh
 pnpm --filter @app/api race -- --n 20 --base http://localhost:3000 --staff 80000000-0000-4000-8000-000000000001 --service alignment
@@ -100,7 +111,7 @@ The web app's debug pane has the same race on a button, plus a request inspector
 apps/api/node_modules/.bin/httpyac send docs/walkthrough.http --all
 ```
 
-Fourteen requests in order: health, reference data, availability, a booking, its replay, a reused key with a different body, a refusal with alternatives, the same car at another dealership, a DST-gap time, a closed day, a cancel and its repeat, and availability again.
+Fourteen requests in order: health, reference data, availability, a booking, its replay, a reused key with a different body, a refusal with alternatives, the same car at another dealership, a DST-gap time, a Sunday (closed), a cancel and its repeat, and availability again.
 
 ## Built and designed
 
