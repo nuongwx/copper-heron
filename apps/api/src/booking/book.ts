@@ -22,6 +22,7 @@ import { metrics, type BookingOutcome, type RefusalMetricReason } from "../telem
 import { withSpan } from "../telemetry/spans.js";
 import type { Clock } from "../time/clock.js";
 import { resolveLocalStart } from "../time/local-time.js";
+import { ALTERNATIVES_RESERVE_MS, findAlternatives, type Alternative } from "./alternatives.js";
 import { findAppointmentRow, toAppointment } from "./appointment-view.js";
 import { candidates, freePairs, type FreeResources } from "./day-model.js";
 import { loadDayResources, type DayContext } from "./day-repo.js";
@@ -442,7 +443,12 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
   return { kind: "created", appointmentId: placed.appointmentId };
 }
 
-async function answerAttempt(trx: Trx, run: Run, attempt: Attempt): Promise<Answer> {
+async function answerAttempt(
+  trx: Trx,
+  run: Run,
+  attempt: Attempt,
+  alternatives?: Alternative[],
+): Promise<Answer> {
   if (attempt.kind === "created") {
     await storeAnswer(trx, run, 201, { appointmentId: attempt.appointmentId });
     const row = await findAppointmentRow(trx, attempt.appointmentId);
@@ -477,7 +483,7 @@ async function answerAttempt(trx: Trx, run: Run, attempt: Attempt): Promise<Answ
     run,
     "SLOT_UNAVAILABLE",
     "No bay and technician are free for that start",
-    { reason: attempt.reason },
+    { reason: attempt.reason, ...(alternatives === undefined ? {} : { alternatives }) },
   );
   return {
     status: body.status,
@@ -490,14 +496,56 @@ async function answerAttempt(trx: Trx, run: Run, attempt: Attempt): Promise<Answ
   };
 }
 
+function latestBookableDate(run: Run, slot: Slot): Temporal.PlainDate {
+  const { timeZone, horizonDays } = slot.day.dealership;
+  return run.now.toZonedDateTimeISO(timeZone).toPlainDate().add({ days: horizonDays });
+}
+
+async function suggestAlternatives(
+  trx: Trx,
+  run: Run,
+  slot: Slot,
+  vehicleId: string | null,
+): Promise<Alternative[] | undefined> {
+  const asked = run.cmd.request.alternatives;
+  if (asked === undefined) return undefined;
+  if (run.deadline.remainingMs() < ALTERNATIVES_RESERVE_MS) return [];
+  let found: Alternative[] = [];
+  const altsPoint = await trx.savepoint("alts").execute();
+  try {
+    found = await findAlternatives(trx, {
+      dealershipId: slot.day.dealership.id,
+      serviceTypeId: slot.day.serviceType.id,
+      requested: Temporal.PlainDateTime.from(run.cmd.request.localStart),
+      count: asked.count,
+      withinDays: asked.withinDays,
+      now: run.now,
+      latestDate: latestBookableDate(run, slot),
+      vehicleId,
+      deadline: run.deadline,
+      onFound: (soFar) => {
+        found = soFar;
+      },
+    });
+    await altsPoint.releaseSavepoint("alts").execute();
+  } catch (err) {
+    if (!isBusyError(err)) throw err;
+    await altsPoint.rollbackToSavepoint("alts").execute();
+  }
+  return found;
+}
+
 async function placeBooking(trx: Trx, run: Run, slot: Slot): Promise<Answer> {
   const attemptPoint = await trx.savepoint("attempt").execute();
   const attempt = await attemptBooking(trx, run, slot);
-  if (attempt.kind !== "created") {
-    await attemptPoint.rollbackToSavepoint("attempt").execute();
-    await run.deadline.applyTo(trx);
-  }
-  return answerAttempt(trx, run, attempt);
+  if (attempt.kind === "created") return answerAttempt(trx, run, attempt);
+  await attemptPoint.rollbackToSavepoint("attempt").execute();
+  await run.deadline.applyTo(trx);
+  const alternatives =
+    attempt.kind === "refused"
+      ? await suggestAlternatives(trx, run, slot, attempt.vehicleId)
+      : undefined;
+  return answerAttempt(trx, run, attempt, alternatives);
 }
 
 function invalidPhone(run: Run): Answer {
