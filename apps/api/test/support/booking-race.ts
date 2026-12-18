@@ -34,7 +34,7 @@ export const REPETITIONS = 20;
 export const RACERS = 20;
 export const RACE_POOL_MAX = 30;
 export const STARVED_POOL_MAX = 2;
-export const CONNECT_TIMEOUT_MS = 2000;
+export const RACE_LIMIT_MS = 30_000;
 export const RACE_TIMEOUT_MS = 180_000;
 export const STAGGER_STEP_MS = 20;
 
@@ -64,7 +64,10 @@ export function configWith(overrides: Record<string, string> = {}): Config {
   });
 }
 
-export const defaultConfig = configWith();
+export const raceConfig = configWith({
+  BOOKING_DEADLINE_MS: String(RACE_LIMIT_MS),
+  LOCK_WAIT_MS: String(RACE_LIMIT_MS),
+});
 
 let t: TestDatabase;
 
@@ -172,7 +175,7 @@ export async function withRace(
   body: (race: Race) => Promise<void>,
 ): Promise<{ slowestMs: number }> {
   const before = await deadlockCount();
-  const pool = createPool(t.app.url, { max: poolMax, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
+  const pool = createPool(t.app.url, { max: poolMax, connectionTimeoutMillis: RACE_LIMIT_MS });
   const race: Race = { db: createDb(pool), results: [], slowestMs: 0 };
   try {
     await warm(pool, poolMax);
@@ -196,7 +199,7 @@ export async function bookOn(
   options: { key?: string; config?: Config } = {},
 ): Promise<BookResult> {
   const started = performance.now();
-  const result = await book(depsFor(race, options.config ?? defaultConfig), {
+  const result = await book(depsFor(race, options.config ?? raceConfig), {
     staff: riley,
     idempotencyKey: options.key ?? randomUUID(),
     request,
@@ -208,7 +211,7 @@ export async function bookOn(
 }
 
 export function cancelOn(race: Race, appointmentId: string): Promise<CancelResult> {
-  return cancel(depsFor(race, defaultConfig), {
+  return cancel(depsFor(race, raceConfig), {
     staff: riley,
     appointmentId,
     reason: "Customer called",
@@ -239,8 +242,8 @@ export async function insertBlock(
   try {
     const deadline = new Deadline(
       () => performance.now(),
-      defaultConfig.bookingDeadlineMs,
-      defaultConfig.lockWaitMs,
+      raceConfig.bookingDeadlineMs,
+      raceConfig.lockWaitMs,
     );
     await takeDealershipLock(trx, RIVERSIDE_ID, deadline);
     await whileLocked();

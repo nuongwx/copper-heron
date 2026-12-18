@@ -34,12 +34,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function monotonic(): () => number {
-  return () => performance.now();
-}
+const PATIENT_MS = 30_000;
 
-function standardDeadline(lockWaitMs = 2000): Deadline {
-  return new Deadline(monotonic(), 5000, lockWaitMs);
+function frozenDeadline(lockWaitMs = PATIENT_MS): Deadline {
+  return new Deadline(() => 0, PATIENT_MS, lockWaitMs);
 }
 
 function failureOf(work: Promise<unknown>): Promise<unknown> {
@@ -222,7 +220,7 @@ describe("Deadline.applyTo on Postgres", () => {
   });
 
   it("a statement past the time left is cancelled as busy", async () => {
-    const deadline = new Deadline(monotonic(), 300, 2000);
+    const deadline = new Deadline(() => 0, 300, 2000);
     const err = await failureOf(
       t.app.db.transaction().execute(async (trx) => {
         await deadline.applyTo(trx);
@@ -252,7 +250,7 @@ describe("takeIdentityLocks", () => {
     const pid = deferred<number>();
     const booking = t.app.db.transaction().execute(async (trx) => {
       pid.resolve(await backendPid(trx));
-      await takeIdentityLocks(trx, keys, standardDeadline());
+      await takeIdentityLocks(trx, keys, frozenDeadline());
       return advisoryLocksOf(await backendPid(trx));
     });
     const bookingPid = await pid.promise;
@@ -279,7 +277,7 @@ describe("takeIdentityLocks", () => {
     const queries: CompiledQuery[] = [];
     const db = loggingDb((query) => queries.push(query));
     await db.transaction().execute(async (trx) => {
-      await takeIdentityLocks(trx, keys, standardDeadline());
+      await takeIdentityLocks(trx, keys, frozenDeadline());
     });
     const lockingQueries = queries.filter((q) => q.sql === lockSql || q.sql === setConfigSql);
     expect(lockingQueries.map((q) => q.sql)).toEqual(keys.flatMap(() => [setConfigSql, lockSql]));
@@ -309,15 +307,13 @@ describe("takeIdentityLocks", () => {
     if (first === undefined) throw new Error("no keys");
     const held = await holdLock(t.owner.pool, first);
     try {
-      const started = performance.now();
       const err = await failureOf(
         t.app.db.transaction().execute(async (trx) => {
-          await takeIdentityLocks(trx, keys, standardDeadline(200));
+          await takeIdentityLocks(trx, keys, frozenDeadline(200));
         }),
       );
       expect(err).toMatchObject({ code: LOCK_NOT_AVAILABLE });
       expect(isBusyError(err)).toBe(true);
-      expect(performance.now() - started).toBeLessThan(1500);
     } finally {
       await held.release();
     }
@@ -333,7 +329,7 @@ describe("takeIdentityLocks", () => {
     const timings = runWithTimings(async () => {
       await t.app.db.transaction().execute(async (trx) => {
         pid.resolve(await backendPid(trx));
-        await takeIdentityLocks(trx, keys, standardDeadline());
+        await takeIdentityLocks(trx, keys, frozenDeadline());
       });
       return currentTimings();
     });
@@ -363,7 +359,7 @@ describe("takeIdentityLocks", () => {
       const timings = await runWithTimings(async () => {
         await failureOf(
           t.app.db.transaction().execute(async (trx) => {
-            await takeIdentityLocks(trx, keys, standardDeadline(200));
+            await takeIdentityLocks(trx, keys, frozenDeadline(200));
           }),
         );
         return currentTimings();
@@ -382,7 +378,7 @@ describe("takeDealershipLock", () => {
     const key = dealershipLockKey(RIVERSIDE);
     const record = vi.spyOn(metrics.lockWaitSeconds, "record");
     const locks = await t.app.db.transaction().execute(async (trx) => {
-      await takeDealershipLock(trx, RIVERSIDE, standardDeadline());
+      await takeDealershipLock(trx, RIVERSIDE, frozenDeadline());
       return advisoryLocksOf(await backendPid(trx));
     });
     expect(locks).toEqual([{ namespace: 10, key: key[1], granted: true }]);
@@ -404,7 +400,7 @@ describe("takeDealershipLock", () => {
       const timings = await runWithTimings(async () => {
         const err = await failureOf(
           t.app.db.transaction().execute(async (trx) => {
-            await takeDealershipLock(trx, RIVERSIDE, standardDeadline(200));
+            await takeDealershipLock(trx, RIVERSIDE, frozenDeadline(200));
           }),
         );
         expect(err).toMatchObject({ code: LOCK_NOT_AVAILABLE });

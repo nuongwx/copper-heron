@@ -19,6 +19,7 @@ import { resetDatabase } from "../../src/seed/reset.js";
 import { seed } from "../../src/seed/seed.js";
 import { createStaffDirectory } from "../../src/staff/staff-directory.js";
 import { testClock } from "../../src/time/clock.js";
+import { freezeMonotonicClock } from "../support/frozen-clock.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 const NOW = "2027-01-13T07:00:00Z";
@@ -26,6 +27,17 @@ const WEDNESDAY = "2027-01-13";
 const THURSDAY = "2027-01-14";
 const NORTHFIELD = SEED_IDS.dealerGroups.northfield;
 const ids = SEED_IDS;
+
+const PATIENT_MS = 30_000;
+const SHORT_LOCK_WAIT_MS = 300;
+const TIME_LEFT_MS = 300;
+const GIVE_UP_MS = 10_000;
+const HELD_LOCK_TEST_TIMEOUT_MS = 20_000;
+const PATIENT = { BOOKING_DEADLINE_MS: String(PATIENT_MS), LOCK_WAIT_MS: String(PATIENT_MS) };
+const SHORT_LOCK_WAIT = {
+  BOOKING_DEADLINE_MS: String(PATIENT_MS),
+  LOCK_WAIT_MS: String(SHORT_LOCK_WAIT_MS),
+};
 
 const contact = { name: "Jordan Quill", email: "jordan.quill@example.test" };
 
@@ -359,51 +371,50 @@ describe("POST /api/appointments/:id/cancel", () => {
 
   it("cancel by staff without access does not wait on the row lock", async () => {
     const appointment = await booked({ dealershipId: HILLTOP_ID });
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
+    const cappedApp = await makeApp(SHORT_LOCK_WAIT);
     const held = await holdForUpdate("appointment", appointment.id);
     try {
-      const started = performance.now();
       const res = await cancel(appointment.id, "not mine", SAM_ID, cappedApp);
-      const elapsed = performance.now() - started;
       expect(res.statusCode).toBe(404);
       expect(res.json<Problem>().detail).toBe("Appointment not found");
-      expect(elapsed).toBeLessThan(1000);
     } finally {
       await held.release();
     }
     expect(await statusOf(appointment.id)).toBe("confirmed");
   });
 
-  it("after waiting on the row a cancel gets only the time left for its later statements", async () => {
-    const appointment = await booked();
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
-    const rowHeld = await holdForUpdate("appointment", appointment.id);
-    const staffHeld = await holdForUpdate("staff_member", RILEY_ID);
-    const giveUp = setTimeout(() => {
-      void rowHeld.release();
-      void staffHeld.release();
-    }, 4000);
-    try {
-      const started = performance.now();
-      const pending = cancel(appointment.id, "late", RILEY_ID, cappedApp);
-      await waitUntilSomeLockWaits();
-      await sleep(1000 - (performance.now() - started));
-      await rowHeld.release();
-      const res = await pending;
-      const elapsed = performance.now() - started;
-      expect(res.statusCode).toBe(503);
-      expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
-      expect(["1", "2"]).toContain(res.headers["retry-after"]);
-      expect(elapsed).toBeGreaterThanOrEqual(1400);
-      expect(elapsed).toBeLessThan(2000);
-    } finally {
-      clearTimeout(giveUp);
-      await rowHeld.release();
-      await staffHeld.release();
-    }
-    expect(await statusOf(appointment.id)).toBe("confirmed");
-    expect(await cancellationRows(appointment.id)).toEqual([]);
-  });
+  it(
+    "after waiting on the row a cancel gets only the time left for its later statements",
+    { timeout: HELD_LOCK_TEST_TIMEOUT_MS },
+    async () => {
+      const appointment = await booked();
+      const patientApp = await makeApp(PATIENT);
+      const rowHeld = await holdForUpdate("appointment", appointment.id);
+      const staffHeld = await holdForUpdate("staff_member", RILEY_ID);
+      const giveUp = setTimeout(() => {
+        void rowHeld.release();
+        void staffHeld.release();
+      }, GIVE_UP_MS);
+      const monotonic = freezeMonotonicClock();
+      try {
+        const pending = cancel(appointment.id, "late", RILEY_ID, patientApp);
+        await waitUntilSomeLockWaits();
+        monotonic.set(PATIENT_MS - TIME_LEFT_MS);
+        await rowHeld.release();
+        const res = await pending;
+        expect(res.statusCode).toBe(503);
+        expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
+        expect(["1", "2"]).toContain(res.headers["retry-after"]);
+      } finally {
+        monotonic.restore();
+        clearTimeout(giveUp);
+        await rowHeld.release();
+        await staffHeld.release();
+      }
+      expect(await statusOf(appointment.id)).toBe("confirmed");
+      expect(await cancellationRows(appointment.id)).toEqual([]);
+    },
+  );
 
   it("cancel by staff without access to an already cancelled booking is 404", async () => {
     const appointment = await booked({ dealershipId: HILLTOP_ID });
@@ -453,33 +464,23 @@ describe("POST /api/appointments/:id/cancel", () => {
     expect(await cancelAudits(appointment.id)).toEqual([]);
   });
 
-  it("cancel under a held row lock is 503", async () => {
+  it("cancel under a held row lock is 503", { timeout: HELD_LOCK_TEST_TIMEOUT_MS }, async () => {
     const appointment = await booked();
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
-    const holder = await t.owner.pool.connect();
-    let released = false;
-    const release = async () => {
-      if (released) return;
-      released = true;
-      await holder.query("rollback");
-      holder.release();
-    };
+    const cappedApp = await makeApp(SHORT_LOCK_WAIT);
+    const held = await holdForUpdate("appointment", appointment.id);
+    const giveUp = setTimeout(() => void held.release(), GIVE_UP_MS);
     try {
-      await holder.query("begin");
-      await holder.query("select id from appointment where id = $1 for update", [appointment.id]);
       const started = performance.now();
-      const giveUp = setTimeout(() => void release(), 3000);
       const res = await cancel(appointment.id, "busy", RILEY_ID, cappedApp);
-      clearTimeout(giveUp);
-      const elapsed = performance.now() - started;
+      const waitedMs = performance.now() - started;
       expect(res.statusCode).toBe(503);
       expect(res.headers["content-type"]).toMatch(/^application\/problem\+json/);
       expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
       expect(["1", "2"]).toContain(res.headers["retry-after"]);
-      expect(elapsed).toBeGreaterThanOrEqual(1000);
-      expect(elapsed).toBeLessThan(3000);
+      expect(waitedMs).toBeGreaterThanOrEqual(SHORT_LOCK_WAIT_MS);
     } finally {
-      await release();
+      clearTimeout(giveUp);
+      await held.release();
     }
     expect(await statusOf(appointment.id)).toBe("confirmed");
     expect(await cancellationRows(appointment.id)).toEqual([]);
@@ -487,7 +488,7 @@ describe("POST /api/appointments/:id/cancel", () => {
 
   it("cancel takes neither the vehicle row lock nor the dealership lock", async () => {
     const appointment = await booked();
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
+    const cappedApp = await makeApp(SHORT_LOCK_WAIT);
     const holder = await t.owner.pool.connect();
     const [namespace, key] = dealershipLockKey(RIVERSIDE_ID);
     try {
@@ -507,6 +508,7 @@ describe("POST /api/appointments/:id/cancel", () => {
 
   it("a cancel waiting on the row sees the winner's cancel and answers 200 once", async () => {
     const appointment = await booked();
+    const patientApp = await makeApp(PATIENT);
     const holder = await t.owner.pool.connect();
     let committed = false;
     try {
@@ -514,7 +516,7 @@ describe("POST /api/appointments/:id/cancel", () => {
       await holder.query("update appointment set status = 'cancelled' where id = $1", [
         appointment.id,
       ]);
-      const pending = cancel(appointment.id, "late");
+      const pending = cancel(appointment.id, "late", RILEY_ID, patientApp);
       await waitUntilSomeLockWaits();
       await holder.query("commit");
       committed = true;

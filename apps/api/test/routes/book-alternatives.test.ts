@@ -14,7 +14,7 @@ import {
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { findAlternatives } from "../../src/booking/alternatives.js";
-import { book } from "../../src/booking/book.js";
+import { book, type BookResult } from "../../src/booking/book.js";
 import { Deadline } from "../../src/booking/deadline.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import type { StaffMember } from "../../src/http/stand-in-staff.js";
@@ -23,12 +23,16 @@ import { resetDatabase } from "../../src/seed/reset.js";
 import { seed } from "../../src/seed/seed.js";
 import { createStaffDirectory } from "../../src/staff/staff-directory.js";
 import { testClock } from "../../src/time/clock.js";
+import { freezeMonotonicClock } from "../support/frozen-clock.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 const NOW = "2027-01-13T07:00:00Z";
 const WEDNESDAY = "2027-01-13";
 
 const ids = SEED_IDS;
+
+const PATIENT_MS = 30_000;
+const TIME_LEFT_MS = 300;
 
 interface Alternative {
   localStart: string;
@@ -248,7 +252,10 @@ describe("alternatives on refusal", () => {
 
   it("a timeout while searching still answers the refusal with what was found", async () => {
     clock.set(`${WEDNESDAY}T14:00:00Z`);
-    const config = configWith({ BOOKING_DEADLINE_MS: "1500" });
+    const config = configWith({
+      BOOKING_DEADLINE_MS: String(PATIENT_MS),
+      LOCK_WAIT_MS: String(PATIENT_MS),
+    });
     const command = (overrides: Record<string, unknown>) => ({
       staff: riley,
       idempotencyKey: randomUUID(),
@@ -260,17 +267,24 @@ describe("alternatives on refusal", () => {
     });
     const first = await book({ db: t.app.db, clock, config, random: () => 0.1 }, command({}));
     expect(first.status).toBe(201);
+    const monotonic = freezeMonotonicClock();
     let sleeps = 0;
     const stallSecondSearchDay = onOpeningHoursRead((read) => {
+      if (read === 3) monotonic.set(PATIENT_MS - TIME_LEFT_MS);
       if (read !== 4) return false;
       sleeps += 1;
       return true;
     });
     const refused = command({ alternatives: { count: 10, withinDays: 1 } });
-    const result = await book(
-      { db: t.app.db.withPlugin(stallSecondSearchDay), clock, config, random: () => 0.1 },
-      refused,
-    );
+    let result: BookResult;
+    try {
+      result = await book(
+        { db: t.app.db.withPlugin(stallSecondSearchDay), clock, config, random: () => 0.1 },
+        refused,
+      );
+    } finally {
+      monotonic.restore();
+    }
     expect(sleeps).toBe(1);
     expect(result.status).toBe(409);
     expect(result.body).toMatchObject({

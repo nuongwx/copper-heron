@@ -24,6 +24,7 @@ import {
   liveOverlaps,
   ownerDb,
   problemOf,
+  RACE_LIMIT_MS,
   RACE_POOL_MAX,
   RACE_TIMEOUT_MS,
   REPETITIONS,
@@ -35,6 +36,7 @@ import {
   WEDNESDAY,
   withRace,
 } from "../support/booking-race.js";
+import { freezeMonotonicClock } from "../support/frozen-clock.js";
 
 useRaceDatabase();
 
@@ -106,31 +108,36 @@ describe("booking interleavings", { timeout: RACE_TIMEOUT_MS }, () => {
     task.meta.race = timing;
   });
 
-  it("waiter takes over when the first gives up", async ({ task }) => {
-    const shortDeadline = configWith({ BOOKING_DEADLINE_MS: "1000" });
-    const longDeadline = configWith({ BOOKING_DEADLINE_MS: "5000" });
-    const timing = await withRace(RACE_POOL_MAX, async (race) => {
+  it("waiter takes over when the first gives up", async () => {
+    const outlastsFirst = configWith({
+      BOOKING_DEADLINE_MS: String(2 * RACE_LIMIT_MS),
+      LOCK_WAIT_MS: String(RACE_LIMIT_MS),
+    });
+    await withRace(RACE_POOL_MAX, async (race) => {
       for (let rep = 0; rep < REPETITIONS; rep++) {
         await freshDay();
         const key = randomUUID();
         const body = bookingRequest();
+        const monotonic = freezeMonotonicClock();
         const held = await holdDealershipLock(race.db);
-        let second: Promise<BookResult> | undefined;
+        let tookOver: BookResult;
         try {
-          const first = bookOn(race, body, { key, config: shortDeadline });
+          const first = bookOn(race, body, { key });
           void first.catch(() => undefined);
           await waitForLockWaits(dealershipLockWaiters(), 1);
-          second = bookOn(race, body, { key, config: longDeadline });
+          const second = bookOn(race, body, { key, config: outlastsFirst });
           void second.catch(() => undefined);
           await waitForLockWaits(rowLockWaiters(), 1);
-          const gaveUp = await first;
+          monotonic.set(RACE_LIMIT_MS);
           await held.release();
+          const gaveUp = await first;
           expect(gaveUp.status).toBe(503);
           expect(problemOf(gaveUp).code).toBe("RESOURCE_BUSY");
+          tookOver = await second;
         } finally {
           await held.release();
+          monotonic.restore();
         }
-        const tookOver = await second;
         expect(tookOver.status).toBe(201);
         expect(tookOver.replayed).toBe(false);
         expect(await appointmentRows()).toBe(1);
@@ -140,6 +147,5 @@ describe("booking interleavings", { timeout: RACE_TIMEOUT_MS }, () => {
         expect(rows).toEqual([{ status: 201 }]);
       }
     });
-    task.meta.race = timing;
   });
 });

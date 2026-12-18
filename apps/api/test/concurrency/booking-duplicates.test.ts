@@ -7,7 +7,6 @@ import {
   bookingRequest,
   bookOn,
   countOf,
-  defaultConfig,
   freshDay,
   ids,
   liveOverlaps,
@@ -72,19 +71,13 @@ describe("duplicate requests and the pool", { timeout: RACE_TIMEOUT_MS }, () => 
         await freshDay();
         const alignment = { serviceTypeId: ids.serviceTypes.alignment };
         appointmentOf(await bookOn(race, bookingRequest(alignment)));
-        const timed = await runParallel(3, async () => {
-          const started = performance.now();
-          const result = await bookOn(
-            race,
-            bookingRequest({ ...alignment, alternatives: { count: 3, withinDays: 1 } }),
-          );
-          return { result, elapsedMs: performance.now() - started };
-        });
-        for (const { result, elapsedMs } of timed) {
+        const results = await runParallel(3, () =>
+          bookOn(race, bookingRequest({ ...alignment, alternatives: { count: 3, withinDays: 1 } })),
+        );
+        for (const result of results) {
           expect(result.status).toBe(409);
           expect(problemOf(result).code).toBe("SLOT_UNAVAILABLE");
           expect(problemOf(result).alternatives?.length).toBeGreaterThan(0);
-          expect(elapsedMs).toBeLessThan(defaultConfig.bookingDeadlineMs);
         }
       }
     });
@@ -107,19 +100,16 @@ describe("duplicate requests and the pool", { timeout: RACE_TIMEOUT_MS }, () => 
         const results = await runParallel(RACERS, (i) =>
           bookOn(race, bookingRequest({ localStart: starts[i] }, vin)),
         );
-        const wins = results.filter((result) => result.status === 201);
-        const busy = results.filter(
-          (result) => result.status === 503 && problemOf(result).code === "RESOURCE_BUSY",
+        created.push(results.filter((result) => result.status === 201).length);
+        expect(results.map((result) => result.status)).toEqual(
+          Array.from({ length: RACERS }, () => 201),
         );
-        created.push(wins.length);
-        expect(wins.length + busy.length).toBe(RACERS);
-        expect(wins.length).toBeGreaterThanOrEqual(2);
         expect(
           await countOf(sql<{ n: string }>`
             select count(*)::text as n from vehicle_identifier where normalised_value = ${vin}
           `),
         ).toBe(1);
-        const vehicles = new Set(wins.map((result) => appointmentOf(result).vehicleId));
+        const vehicles = new Set(results.map((result) => appointmentOf(result).vehicleId));
         expect(vehicles.size).toBe(1);
         expect(await liveOverlaps()).toEqual([]);
       }

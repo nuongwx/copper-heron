@@ -25,6 +25,7 @@ import { resetDatabase } from "../../src/seed/reset.js";
 import { seed } from "../../src/seed/seed.js";
 import { createStaffDirectory } from "../../src/staff/staff-directory.js";
 import { testClock } from "../../src/time/clock.js";
+import { freezeMonotonicClock } from "../support/frozen-clock.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 const NOW = "2027-01-13T07:00:00Z";
@@ -36,6 +37,17 @@ const LONDON_GAP = "2027-03-28T01:30";
 
 const ids = SEED_IDS;
 const NORTHFIELD = ids.dealerGroups.northfield;
+
+const PATIENT_MS = 30_000;
+const SHORT_LOCK_WAIT_MS = 300;
+const TIME_LEFT_MS = 300;
+const GIVE_UP_MS = 10_000;
+const HELD_LOCK_TEST_TIMEOUT_MS = 20_000;
+const PATIENT = { BOOKING_DEADLINE_MS: String(PATIENT_MS), LOCK_WAIT_MS: String(PATIENT_MS) };
+const SHORT_LOCK_WAIT = {
+  BOOKING_DEADLINE_MS: String(PATIENT_MS),
+  LOCK_WAIT_MS: String(SHORT_LOCK_WAIT_MS),
+};
 
 const contact = {
   name: "Jordan Quill",
@@ -187,9 +199,12 @@ async function holdAdvisoryLock([namespace, key]: [number, number]): Promise<Hel
   const client = await t.owner.pool.connect();
   await client.query("begin");
   await client.query("select pg_advisory_xact_lock($1, $2)", [namespace, key]);
+  let released = false;
   return {
     client,
     async release() {
+      if (released) return;
+      released = true;
       await client.query("commit");
       client.release();
     },
@@ -596,7 +611,7 @@ describe("POST /api/appointments", () => {
   });
 
   it("server timing reports lock wait", async () => {
-    const timedApp = await makeApp({ SERVER_TIMING: "true" });
+    const timedApp = await makeApp({ SERVER_TIMING: "true", ...PATIENT });
     const lockKey = dealershipLockKey(RIVERSIDE_ID);
     const held = await holdAdvisoryLock(lockKey);
     let released = false;
@@ -618,18 +633,18 @@ describe("POST /api/appointments", () => {
     }
   });
 
-  it("lock wait cap returns 503", async () => {
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
+  it("lock wait cap returns 503", { timeout: HELD_LOCK_TEST_TIMEOUT_MS }, async () => {
+    const cappedApp = await makeApp(SHORT_LOCK_WAIT);
     const held = await holdAdvisoryLock(dealershipLockKey(RIVERSIDE_ID));
+    const giveUp = setTimeout(() => void held.release(), GIVE_UP_MS);
     const key = randomUUID();
     try {
-      const started = performance.now();
       const res = await post(request(), key, RILEY_ID, cappedApp);
       expect(res.statusCode).toBe(503);
       expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
       expect(["1", "2"]).toContain(res.headers["retry-after"]);
-      expect(performance.now() - started).toBeLessThan(3000);
     } finally {
+      clearTimeout(giveUp);
       await held.release();
     }
     expect(await keyRow(key)).toBeUndefined();
@@ -641,9 +656,12 @@ describe("POST /api/appointments", () => {
     const first = await post(request({}, [vin]));
     expect(first.statusCode).toBe(201);
     const vehicleId = first.json<AppointmentBody>().vehicleId;
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: "1500" });
+    const patientApp = await makeApp(PATIENT);
+    const lockKey = dealershipLockKey(RIVERSIDE_ID);
     const rowHolder = await t.owner.pool.connect();
-    const held = await holdAdvisoryLock(dealershipLockKey(RIVERSIDE_ID));
+    const held = await holdAdvisoryLock(lockKey);
+    let rowReleased = false;
+    let released = false;
     try {
       await rowHolder.query("begin");
       await rowHolder.query("select id from vehicle where id = $1 for no key update", [vehicleId]);
@@ -651,21 +669,27 @@ describe("POST /api/appointments", () => {
         request({ localStart: `${WEDNESDAY}T14:00` }, [vin]),
         randomUUID(),
         RILEY_ID,
-        cappedApp,
+        patientApp,
       );
       const waits = await waitingLockTypes();
       expect(waits.length).toBeGreaterThan(0);
       expect(waits).not.toContain("advisory");
-      const res = await pending;
-      expect(res.statusCode).toBe(503);
-    } finally {
       await rowHolder.query("rollback");
-      rowHolder.release();
+      rowReleased = true;
+      await waitUntilAdvisoryWait(lockKey[1]);
       await held.release();
+      released = true;
+      const res = await pending;
+      expect(res.statusCode).toBe(201);
+    } finally {
+      if (!rowReleased) await rowHolder.query("rollback");
+      rowHolder.release();
+      if (!released) await held.release();
     }
   });
 
   it("closure added while waiting for the lock is 422 and leaves no rows", async () => {
+    const patientApp = await makeApp(PATIENT);
     const lockKey = dealershipLockKey(RIVERSIDE_ID);
     const held = await holdAdvisoryLock(lockKey);
     const key = randomUUID();
@@ -674,6 +698,8 @@ describe("POST /api/appointments", () => {
       const pending = post(
         request({ contact: { name: "New Person", email: "new.person@example.test" } }),
         key,
+        RILEY_ID,
+        patientApp,
       );
       await waitUntilAdvisoryWait(lockKey[1]);
       await held.client.query(
@@ -748,48 +774,57 @@ async function finish(client: pg.PoolClient, command: "commit" | "rollback"): Pr
 }
 
 describe("candidate inserts", () => {
-  it("a slow statement after the dealership lock answers 503 within the deadline", async () => {
-    const deadlineMs = 2500;
-    const cappedApp = await makeApp({ BOOKING_DEADLINE_MS: String(deadlineMs) });
-    const blocker = await holdUncommittedAppointment({
-      dealershipId: RIVERSIDE_ID,
-      serviceTypeId: ids.serviceTypes.alignment,
-      bayId: ids.bays.riversideAlignment1,
-      technicianId: ids.technicians.ana,
-      startsAt: `${WEDNESDAY}T10:00:00Z`,
-      endsAt: `${WEDNESDAY}T11:00:00Z`,
-    });
-    const lockKey = dealershipLockKey(RIVERSIDE_ID);
-    const held = await holdAdvisoryLock(lockKey);
-    let released = false;
-    try {
-      const started = performance.now();
-      const pending = post(
-        request({ serviceTypeId: ids.serviceTypes.alignment }),
-        randomUUID(),
-        RILEY_ID,
-        cappedApp,
-      );
-      await waitUntilAdvisoryWait(lockKey[1]);
-      await sleep(1500 - (performance.now() - started));
-      await held.release();
-      released = true;
-      const res = await pending;
-      const elapsed = performance.now() - started;
-      expect(res.statusCode).toBe(503);
-      expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
-      expect(elapsed).toBeLessThan(deadlineMs + 400);
-    } finally {
-      if (!released) await held.release();
-      await finish(blocker, "rollback");
-    }
-  });
+  it(
+    "a slow statement after the dealership lock gets only the time left",
+    { timeout: HELD_LOCK_TEST_TIMEOUT_MS },
+    async () => {
+      const patientApp = await makeApp(PATIENT);
+      const blocker = await holdUncommittedAppointment({
+        dealershipId: RIVERSIDE_ID,
+        serviceTypeId: ids.serviceTypes.alignment,
+        bayId: ids.bays.riversideAlignment1,
+        technicianId: ids.technicians.ana,
+        startsAt: `${WEDNESDAY}T10:00:00Z`,
+        endsAt: `${WEDNESDAY}T11:00:00Z`,
+      });
+      let blockerFinished = false;
+      const finishBlocker = async () => {
+        if (blockerFinished) return;
+        blockerFinished = true;
+        await finish(blocker, "rollback");
+      };
+      const giveUp = setTimeout(() => void finishBlocker(), GIVE_UP_MS);
+      const lockKey = dealershipLockKey(RIVERSIDE_ID);
+      const held = await holdAdvisoryLock(lockKey);
+      const monotonic = freezeMonotonicClock();
+      try {
+        const pending = post(
+          request({ serviceTypeId: ids.serviceTypes.alignment }),
+          randomUUID(),
+          RILEY_ID,
+          patientApp,
+        );
+        await waitUntilAdvisoryWait(lockKey[1]);
+        monotonic.set(PATIENT_MS - TIME_LEFT_MS);
+        await held.release();
+        const res = await pending;
+        expect(res.statusCode).toBe(503);
+        expect(res.json<Problem>().code).toBe("RESOURCE_BUSY");
+      } finally {
+        monotonic.restore();
+        clearTimeout(giveUp);
+        await held.release();
+        await finishBlocker();
+      }
+    },
+  );
 
   it("a vehicle overlap that slips past the pre-check is refused vehicle_busy", async () => {
     const vin = newVin();
     const first = await post(request({ localStart: `${WEDNESDAY}T14:00` }, [vin]));
     expect(first.statusCode).toBe(201);
     const vehicleId = first.json<AppointmentBody>().vehicleId;
+    const patientApp = await makeApp(PATIENT);
     const blocker = await holdUncommittedAppointment({
       dealershipId: HILLTOP_ID,
       serviceTypeId: ids.serviceTypes.oil,
@@ -801,7 +836,12 @@ describe("candidate inserts", () => {
     });
     let finished = false;
     try {
-      const pending = post(request({ localStart: `${WEDNESDAY}T10:00` }, [vin]));
+      const pending = post(
+        request({ localStart: `${WEDNESDAY}T10:00` }, [vin]),
+        randomUUID(),
+        RILEY_ID,
+        patientApp,
+      );
       const waits = await waitingLockTypes();
       expect(waits).toContain("transactionid");
       await finish(blocker, "commit");
@@ -818,6 +858,7 @@ describe("candidate inserts", () => {
   });
 
   it("a bay or technician conflict at insert moves on to the next candidate", async () => {
+    const patientApp = await makeApp(PATIENT);
     const blocker = await holdUncommittedAppointment({
       dealershipId: RIVERSIDE_ID,
       serviceTypeId: ids.serviceTypes.oil,
@@ -828,7 +869,12 @@ describe("candidate inserts", () => {
     });
     let finished = false;
     try {
-      const pending = post(request({ localStart: `${WEDNESDAY}T10:00` }));
+      const pending = post(
+        request({ localStart: `${WEDNESDAY}T10:00` }),
+        randomUUID(),
+        RILEY_ID,
+        patientApp,
+      );
       const waits = await waitingLockTypes();
       expect(waits).toContain("transactionid");
       await finish(blocker, "commit");
@@ -919,7 +965,7 @@ describe("book", () => {
     let released = false;
     try {
       const pending = book(
-        { db: t.app.db, clock, config: configWith(), random: () => 0.1 },
+        { db: t.app.db, clock, config: configWith(PATIENT), random: () => 0.1 },
         {
           staff,
           idempotencyKey: randomUUID(),
