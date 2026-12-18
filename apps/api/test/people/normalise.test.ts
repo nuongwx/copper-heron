@@ -45,6 +45,16 @@ describe("normalisePhone", () => {
   it("reads a national number in the dealership's country", () => {
     expect(normalisePhone("028 3822 9999", "VN")).toBe("+842838229999");
   });
+
+  it("reads a lower-case country code as its upper-case form", () => {
+    expect(normalisePhone("020 7946 0000", "gb")).toBe("+442079460000");
+    expect(normalisePhone("028 3822 9999", "vn")).toBe("+842838229999");
+  });
+
+  it("refuses a country code libphonenumber does not know", () => {
+    expect(() => normalisePhone("020 7946 0000", "ZZ")).toThrow(RangeError);
+    expect(() => normalisePhone("+44 20 7946 0000", "G")).toThrow(RangeError);
+  });
 });
 
 describe("normaliseIdentifier", () => {

@@ -380,11 +380,13 @@ describe("takeDealershipLock", () => {
     expect(locks).toEqual([{ namespace: 10, key: key[1], granted: true }]);
     expect(record).toHaveBeenCalledTimes(1);
     expect(record.mock.calls[0]?.[1]).toEqual({ lock: "dealership" });
-    const { rows } = await sql<{ free: boolean }>`
-      select pg_try_advisory_lock(${key[0]}, ${key[1]}) as free
-    `.execute(t.owner.db);
-    expect(rows[0]?.free).toBe(true);
-    await sql`select pg_advisory_unlock(${key[0]}, ${key[1]})`.execute(t.owner.db);
+    const free = await t.owner.db.transaction().execute(async (trx) => {
+      const { rows } = await sql<{ free: boolean }>`
+        select pg_try_advisory_xact_lock(${key[0]}, ${key[1]}) as free
+      `.execute(trx);
+      return rows.at(0)?.free;
+    });
+    expect(free).toBe(true);
   });
 
   it("a held dealership lock times out as busy and records its wait", async () => {
