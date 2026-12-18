@@ -1,3 +1,4 @@
+import fastifyStatic from "@fastify/static";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -75,6 +76,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(swaggerUi, { routePrefix: "/docs" });
 
   registerHealthRoutes(app, deps.db);
+
+  if (config.webDist !== null) {
+    await app.register(fastifyStatic, { root: config.webDist, wildcard: false });
+  }
 
   const { db } = deps;
   if (db !== null) {

@@ -42,6 +42,7 @@ services:
       REQUEST_HASH_SECRET: dev-only-secret
       LOG_LEVEL: info
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      WEB_DIST: /app/web
     ports:
       - "127.0.0.1:3000:3000"
     expose:

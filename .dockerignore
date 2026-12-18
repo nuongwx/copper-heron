@@ -5,6 +5,7 @@
 !.npmrc
 !tsconfig.base.json
 !apps/api
+!apps/web
 !packages/contract
 **/node_modules
 **/dist

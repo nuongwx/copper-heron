@@ -154,6 +154,18 @@ unknown_status=$(status_of --header "x-dev-staff-id: $UNKNOWN_STAFF_ID" "$API/ap
 [[ $unknown_status == 401 ]] || fail "unknown staff answered $unknown_status, expected 401"
 pass "the api finds seeded staff in the database (404 past the gate) and refuses unknown staff (401)"
 
+page_headers="$workdir/page-headers"
+page=$(curl --silent --show-error --fail --dump-header "$page_headers" "$API/") ||
+  fail "$API/ did not answer 200"
+grep --quiet --ignore-case '^content-type: text/html' "$page_headers" ||
+  fail "$API/ was not served as text/html"
+[[ $page == *'<div id="root"></div>'* ]] || fail "$API/ did not carry the web app's root element"
+script_path=$(grep --only-matching --max-count=1 '/assets/[^"]*\.js' <<<"$page") ||
+  fail "$API/ referenced no script under /assets/"
+script_status=$(status_of "$API$script_path")
+[[ $script_status == 200 ]] || fail "$API$script_path answered $script_status, expected 200"
+pass "$API/ serves the web app page without a staff header and its script $script_path answers 200"
+
 api_env=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$api_container")
 if grep --quiet '^MIGRATION_DATABASE_URL=' <<<"$api_env"; then
   fail "the api container's environment carries MIGRATION_DATABASE_URL"
