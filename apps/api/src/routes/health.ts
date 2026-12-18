@@ -2,6 +2,7 @@ import { readdir } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "../db/schema.js";
+import { fieldOf } from "../error-fields.js";
 
 export const migrationsDirectory = new URL("../db/migrations/", import.meta.url);
 
@@ -20,7 +21,7 @@ export async function newestMigrationName(directory: URL): Promise<string | null
 const UNDEFINED_TABLE = "42P01";
 
 function isMissingTable(err: unknown): boolean {
-  return (err as { code?: unknown } | null)?.code === UNDEFINED_TABLE;
+  return fieldOf(err, "code") === UNDEFINED_TABLE;
 }
 
 async function notReadyReason(db: Kysely<Database> | null): Promise<string | null> {

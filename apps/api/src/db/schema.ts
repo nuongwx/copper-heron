@@ -142,6 +142,12 @@ export interface VehicleIdentifierTable {
 
 export type AppointmentStatus = "confirmed" | "arrived" | "completed" | "cancelled";
 
+export const LIVE_STATUSES = [
+  "confirmed",
+  "arrived",
+  "completed",
+] as const satisfies readonly AppointmentStatus[];
+
 export interface AppointmentTable {
   id: Generated<string>;
   dealer_group_id: string;

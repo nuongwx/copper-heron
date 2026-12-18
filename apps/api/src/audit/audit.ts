@@ -1,4 +1,4 @@
-import type { Kysely } from "kysely";
+import type { Transaction } from "kysely";
 import type { Database } from "../db/schema.js";
 
 export interface AuditEntry {
@@ -13,7 +13,7 @@ export interface AuditEntry {
   customerIds: string[];
 }
 
-export async function writeAudit(trx: Kysely<Database>, entry: AuditEntry): Promise<void> {
+export async function writeAudit(trx: Transaction<Database>, entry: AuditEntry): Promise<void> {
   await trx
     .insertInto("audit_entry")
     .values({

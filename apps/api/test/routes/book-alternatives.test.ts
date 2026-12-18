@@ -302,8 +302,10 @@ describe("findAlternatives", () => {
       requested: Temporal.PlainDateTime.from(`${WEDNESDAY}T15:00`),
       count: 10,
       withinDays: 3,
-      now: Temporal.Instant.from(`${WEDNESDAY}T14:00:00Z`),
-      latestDate: Temporal.PlainDate.from(WEDNESDAY).add({ days: 60 }),
+      window: {
+        earliest: Temporal.Instant.from(`${WEDNESDAY}T14:00:00Z`),
+        lastDate: Temporal.PlainDate.from(WEDNESDAY).add({ days: 60 }),
+      },
       vehicleId: null,
       deadline,
     });

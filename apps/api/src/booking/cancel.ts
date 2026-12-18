@@ -1,8 +1,8 @@
 import { errorStatus, type Appointment, type Problem } from "@app/contract";
-import { sql, type ControlledTransaction } from "kysely";
+import { sql } from "kysely";
 import { writeAudit } from "../audit/audit.js";
-import type { Database } from "../db/schema.js";
-import { isBusyError } from "../http/busy.js";
+import { rollbackQuietly, type Trx } from "../db/transaction.js";
+import { drawRetryAfterSeconds, isBusyError, type RetryAfterSeconds } from "../http/busy.js";
 import { problemBody } from "../http/problem.js";
 import type { StaffMember } from "../http/stand-in-staff.js";
 import { findAppointmentRow, toAppointment } from "./appointment-view.js";
@@ -23,10 +23,8 @@ export type CancelResult =
   | {
       status: (typeof errorStatus)[CancelProblemCode];
       body: Problem;
-      retryAfterSeconds?: 1 | 2;
+      retryAfterSeconds?: RetryAfterSeconds;
     };
-
-type Trx = ControlledTransaction<Database>;
 
 const CHANNEL = "staff";
 
@@ -34,7 +32,7 @@ function problemResult(
   cmd: CancelCommand,
   code: CancelProblemCode,
   detail: string,
-  retryAfterSeconds?: 1 | 2,
+  retryAfterSeconds?: RetryAfterSeconds,
 ): CancelResult {
   const status = errorStatus[code];
   const body = problemBody(code, detail, cmd.requestId);
@@ -111,14 +109,6 @@ async function decide(
   return { status: 200, body: toAppointment(row) };
 }
 
-async function rollbackQuietly(trx: Trx): Promise<void> {
-  if (trx.isCommitted || trx.isRolledBack) return;
-  await trx
-    .rollback()
-    .execute()
-    .catch(() => undefined);
-}
-
 export async function cancel(deps: BookDeps, cmd: CancelCommand): Promise<CancelResult> {
   const deadline = new Deadline(
     () => performance.now(),
@@ -136,6 +126,11 @@ export async function cancel(deps: BookDeps, cmd: CancelCommand): Promise<Cancel
   } catch (err) {
     if (trx !== undefined) await rollbackQuietly(trx);
     if (!isBusyError(err)) throw err;
-    return problemResult(cmd, "RESOURCE_BUSY", "Busy, retry shortly", deps.random() < 0.5 ? 1 : 2);
+    return problemResult(
+      cmd,
+      "RESOURCE_BUSY",
+      "Busy, retry shortly",
+      drawRetryAfterSeconds(deps.random),
+    );
   }
 }

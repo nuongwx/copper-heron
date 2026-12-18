@@ -1,9 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import { parseDbInstant } from "../db/pool.js";
-import type { Database } from "../db/schema.js";
-import type { DayResources, OpeningHours } from "./day-model.js";
-
-const LIVE_STATUSES = ["confirmed", "arrived", "completed"] as const;
+import { LIVE_STATUSES, type Database } from "../db/schema.js";
+import type { DayResources, Interval, OpeningHours } from "./day-model.js";
 
 export interface DayDealership {
   id: string;
@@ -220,6 +218,26 @@ async function dayResources(
     if (b.technician_id !== null) busy.push({ kind: "technician", id: b.technician_id, ...span });
   }
   return { bays, technicians, busy, closures, load: countLoad(appointments) };
+}
+
+export async function liveBookingsOfVehicle(
+  db: Kysely<Database>,
+  vehicleId: string,
+  from: Temporal.Instant,
+  until: Temporal.Instant | null,
+): Promise<Interval[]> {
+  let query = db
+    .selectFrom("appointment")
+    .select(["starts_at", "ends_at"])
+    .where("vehicle_id", "=", vehicleId)
+    .where("status", "in", LIVE_STATUSES)
+    .where("ends_at", ">", from.toString());
+  if (until !== null) query = query.where("starts_at", "<", until.toString());
+  const rows = await query.execute();
+  return rows.map((row) => ({
+    from: parseDbInstant(row.starts_at),
+    to: parseDbInstant(row.ends_at),
+  }));
 }
 
 export async function loadDayResources(

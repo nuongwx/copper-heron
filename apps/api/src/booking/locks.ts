@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { sql, type Kysely } from "kysely";
+import { sql, type Transaction } from "kysely";
 import type { Database } from "../db/schema.js";
 import { recordLock } from "../http/timing-context.js";
 import { metrics, type LockName } from "../telemetry/metrics.js";
@@ -65,7 +65,7 @@ export function waitForLock<T>(lock: LockName, wait: () => Promise<T>): Promise<
 }
 
 async function takeAdvisoryLock(
-  trx: Kysely<Database>,
+  trx: Transaction<Database>,
   [namespace, key]: LockKey,
   deadline: Deadline,
   lock: LockName,
@@ -77,7 +77,7 @@ async function takeAdvisoryLock(
 }
 
 export async function takeIdentityLocks(
-  trx: Kysely<Database>,
+  trx: Transaction<Database>,
   keys: LockKey[],
   deadline: Deadline,
 ): Promise<void> {
@@ -87,7 +87,7 @@ export async function takeIdentityLocks(
 }
 
 export async function takeDealershipLock(
-  trx: Kysely<Database>,
+  trx: Transaction<Database>,
   dealershipId: string,
   deadline: Deadline,
 ): Promise<void> {

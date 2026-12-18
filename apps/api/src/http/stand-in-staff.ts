@@ -42,7 +42,7 @@ export async function registerStandInStaff(
     reply.log = request.log;
   };
 
-  app.decorateRequest("staff", undefined as unknown as StaffMember);
+  app.decorateRequest("staff");
   app.addHook("onRequest", async (request, reply) => {
     if (isApiRoute(request.routeOptions.url)) await requireStaff(request, reply);
   });

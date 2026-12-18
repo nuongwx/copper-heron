@@ -12,7 +12,7 @@ import { dealershipLockKey, takeDealershipLock } from "../../src/booking/locks.j
 import { loadConfig, type Config } from "../../src/config.js";
 import { createDb } from "../../src/db/kysely.js";
 import { createPool } from "../../src/db/pool.js";
-import type { Database } from "../../src/db/schema.js";
+import { LIVE_STATUSES, type Database } from "../../src/db/schema.js";
 import type { StaffMember } from "../../src/http/stand-in-staff.js";
 import { HILLTOP_ID, RILEY_ID, RIVERSIDE_ID, SEED_IDS } from "../../src/seed/fixtures.js";
 import { resetDatabase } from "../../src/seed/reset.js";
@@ -37,7 +37,6 @@ export const STARVED_POOL_MAX = 2;
 export const CONNECT_TIMEOUT_MS = 2000;
 export const RACE_TIMEOUT_MS = 180_000;
 export const STAGGER_STEP_MS = 20;
-export const LIVE_STATUSES = ["confirmed", "arrived", "completed"] as const;
 
 export const ids = SEED_IDS;
 export const BEN = ids.technicians.ben;
@@ -117,7 +116,7 @@ export interface SlotProblem extends Problem {
 
 export function appointmentOf(result: BookResult): Appointment {
   if (result.status !== 201) throw new Error(`expected 201, got ${String(result.status)}`);
-  return result.body as Appointment;
+  return result.body;
 }
 
 export function problemOf(result: BookResult): SlotProblem {

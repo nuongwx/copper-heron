@@ -12,20 +12,15 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { findAppointmentRow, toAppointment } from "../booking/appointment-view.js";
-import { book, type BookDeps, type BookResult } from "../booking/book.js";
+import { book, type BookDeps } from "../booking/book.js";
 import { cancel } from "../booking/cancel.js";
 import { loadDayBoard } from "../booking/day-board.js";
 import { problem } from "../http/problem.js";
+import { lookupProblems } from "./problem-responses.js";
 import { requireDealershipAccess } from "./reference.js";
 
 const BookingHeaders = z.looseObject({ "idempotency-key": IdempotencyKeyHeader });
 const AppointmentParams = z.object({ id: z.uuid() });
-
-type ProblemStatus = 400 | 404 | 409 | 422 | 503;
-
-function createdAppointment(result: BookResult): Appointment | null {
-  return result.status === 201 ? (result.body as Appointment) : null;
-}
 
 export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
@@ -39,6 +34,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
         response: {
           201: Appointment,
           400: Problem,
+          401: Problem,
           404: Problem,
           409: z.union([SlotUnavailableProblem, Problem]),
           422: Problem,
@@ -57,14 +53,13 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
       if (result.retryAfterSeconds !== undefined) {
         reply.header("retry-after", String(result.retryAfterSeconds));
       }
-      const created = createdAppointment(result);
-      if (created !== null) {
-        return reply.code(201).header("location", `/api/appointments/${created.id}`).send(created);
+      if (result.status === 201) {
+        return reply
+          .code(201)
+          .header("location", `/api/appointments/${result.body.id}`)
+          .send(result.body);
       }
-      return reply
-        .code(result.status as ProblemStatus)
-        .type("application/problem+json")
-        .send(result.body);
+      return reply.code(result.status).type("application/problem+json").send(result.body);
     },
   );
   api.post(
@@ -73,7 +68,14 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
       schema: {
         params: AppointmentParams,
         body: CancelRequest,
-        response: { 200: Appointment, 400: Problem, 404: Problem, 409: Problem, 503: Problem },
+        response: {
+          200: Appointment,
+          400: Problem,
+          401: Problem,
+          404: Problem,
+          409: Problem,
+          503: Problem,
+        },
       },
     },
     async (request, reply) => {
@@ -93,7 +95,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
 
   api.get(
     "/appointments/:id",
-    { schema: { params: AppointmentParams, response: { 200: Appointment } } },
+    { schema: { params: AppointmentParams, response: { 200: Appointment, ...lookupProblems } } },
     async (request) => {
       const row = await findAppointmentRow(deps.db, request.params.id);
       if (row === undefined || !request.staff.dealershipIds.includes(row.dealership_id)) {
@@ -105,7 +107,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
 
   api.get(
     "/appointments",
-    { schema: { querystring: DayBoardQuery, response: { 200: DayBoard } } },
+    { schema: { querystring: DayBoardQuery, response: { 200: DayBoard, ...lookupProblems } } },
     async (request) => {
       const { dealershipId, date } = request.query;
       requireDealershipAccess(request, dealershipId);

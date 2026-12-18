@@ -4,9 +4,11 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import type { Kysely } from "kysely";
 import { freeStarts } from "../booking/day-model.js";
 import { loadDayResources } from "../booking/day-repo.js";
+import { staffWindow } from "../booking/time-rules.js";
 import type { Database } from "../db/schema.js";
 import { problem } from "../http/problem.js";
 import type { Clock } from "../time/clock.js";
+import { lookupProblems } from "./problem-responses.js";
 import { DealershipParams, requireDealershipAccess } from "./reference.js";
 
 export function registerAvailabilityRoutes(
@@ -20,7 +22,7 @@ export function registerAvailabilityRoutes(
       schema: {
         params: DealershipParams,
         querystring: AvailabilityQuery,
-        response: { 200: Availability },
+        response: { 200: Availability, ...lookupProblems },
       },
     },
     async (request) => {
@@ -33,9 +35,8 @@ export function registerAvailabilityRoutes(
         date,
       });
       if (day === null) throw problem("NOT_FOUND", "Service type not offered at this dealership");
-      const now = clock.now();
       const timeZone = day.dealership.timeZone;
-      const today = now.toZonedDateTimeISO(timeZone).toPlainDate();
+      const window = staffWindow(clock.now(), timeZone, day.dealership.horizonDays);
       const starts = freeStarts({
         date,
         timeZone,
@@ -43,8 +44,8 @@ export function registerAvailabilityRoutes(
         slotMinutes: day.dealership.slotMinutes,
         durationMinutes: day.serviceType.durationMinutes,
         res: day.res,
-        earliest: now.round({ smallestUnit: "minute", roundingMode: "floor" }),
-        latestDate: today.add({ days: day.dealership.horizonDays }),
+        earliest: window.earliest,
+        latestDate: window.lastDate,
       });
       return {
         dealershipId,

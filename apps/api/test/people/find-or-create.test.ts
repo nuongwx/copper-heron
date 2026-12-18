@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { ContactInput, VehicleIdentifierInput } from "@app/contract";
-import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sql, type Transaction } from "kysely";
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from "vitest";
+import { writeAudit } from "../../src/audit/audit.js";
 import { Deadline } from "../../src/booking/deadline.js";
 import { identityLockKeys, takeIdentityLocks } from "../../src/booking/locks.js";
 import { findOrCreateCustomer, findOrCreateVehicle } from "../../src/people/find-or-create.js";
 import { normaliseEmail, normaliseIdentifier, normalisePhone } from "../../src/people/normalise.js";
+import type { Database } from "../../src/db/schema.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
 const COUNTRY = "GB";
@@ -151,6 +153,14 @@ async function insertCustomer(
     .execute();
   return row.id;
 }
+
+describe("transaction-only helpers", () => {
+  it("take a transaction, not the pool", () => {
+    expectTypeOf(findOrCreateCustomer).parameter(0).toEqualTypeOf<Transaction<Database>>();
+    expectTypeOf(findOrCreateVehicle).parameter(0).toEqualTypeOf<Transaction<Database>>();
+    expectTypeOf(writeAudit).parameter(0).toEqualTypeOf<Transaction<Database>>();
+  });
+});
 
 describe("findOrCreateCustomer", () => {
   it("second booking with same email reuses the customer", async () => {

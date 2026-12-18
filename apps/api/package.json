@@ -13,7 +13,7 @@
     "db:migrate": "MIGRATION_DATABASE_URL=postgres://owner:owner@127.0.0.1:55432/app tsx src/db/migrate.ts",
     "db:seed": "MIGRATION_DATABASE_URL=postgres://owner:owner@127.0.0.1:55432/app tsx src/seed/run.ts",
     "db:reset": "MIGRATION_DATABASE_URL=postgres://owner:owner@127.0.0.1:55432/app tsx src/seed/reset.ts",
-    "race": "DATABASE_URL=postgres://app:app@127.0.0.1:55432/app tsx scripts/race.ts",
+    "race": "DATABASE_URL=${DATABASE_URL:-postgres://app:app@127.0.0.1:55432/app} tsx scripts/race.ts",
     "openapi:write": "tsx scripts/write-openapi.ts",
     "openapi:check": "tsx scripts/write-openapi.ts --check",
     "typecheck": "tsc --noEmit",

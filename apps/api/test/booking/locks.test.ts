@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { Kysely, PostgresDialect, sql, type CompiledQuery } from "kysely";
+import { Kysely, PostgresDialect, sql, type CompiledQuery, type Transaction } from "kysely";
 import type pg from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { Deadline } from "../../src/booking/deadline.js";
 import {
   dealershipLockKey,
@@ -231,6 +231,14 @@ describe("Deadline.applyTo on Postgres", () => {
     );
     expect(err).toMatchObject({ code: QUERY_CANCELED });
     expect(isBusyError(err)).toBe(true);
+  });
+});
+
+describe("lock helper signatures", () => {
+  it("accept a transaction and refuse the pool", () => {
+    expectTypeOf(takeIdentityLocks).parameter(0).toEqualTypeOf<Transaction<Database>>();
+    expectTypeOf(takeDealershipLock).parameter(0).toEqualTypeOf<Transaction<Database>>();
+    expectTypeOf<Kysely<Database>>().not.toExtend<Transaction<Database>>();
   });
 });
 

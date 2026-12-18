@@ -12,15 +12,30 @@ export interface TimeRuleInput {
 
 export type TimeRuleViolation = "OFF_GRID" | "OUTSIDE_HOURS" | "OUTSIDE_WINDOW";
 
+export interface BookingWindow {
+  earliest: Temporal.Instant;
+  lastDate: Temporal.PlainDate;
+}
+
+export function staffWindow(
+  now: Temporal.Instant,
+  timeZone: string,
+  horizonDays: number,
+): BookingWindow {
+  return {
+    earliest: now.round({ smallestUnit: "minute", roundingMode: "floor" }),
+    lastDate: now.toZonedDateTimeISO(timeZone).toPlainDate().add({ days: horizonDays }),
+  };
+}
+
 function insideWindow(input: TimeRuleInput): boolean {
+  const staff = staffWindow(input.now, input.start.timeZoneId, input.horizonDays);
   const earliest =
     input.channel === "staff"
-      ? input.now.round({ smallestUnit: "minute", roundingMode: "floor" })
+      ? staff.earliest
       : input.now.add({ minutes: input.onlineMinLeadMinutes });
   if (Temporal.Instant.compare(input.start.toInstant(), earliest) < 0) return false;
-  const today = input.now.toZonedDateTimeISO(input.start.timeZoneId).toPlainDate();
-  const lastDay = today.add({ days: input.horizonDays });
-  return Temporal.PlainDate.compare(input.start.toPlainDate(), lastDay) <= 0;
+  return Temporal.PlainDate.compare(input.start.toPlainDate(), staff.lastDate) <= 0;
 }
 
 function onGrid(input: TimeRuleInput): boolean {

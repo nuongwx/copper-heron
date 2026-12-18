@@ -1,15 +1,18 @@
-import type {
-  Appointment,
-  CreateAppointmentRequest,
-  ErrorCode,
+import {
+  errorStatus,
   Problem,
-  RefusalReason,
+  type Appointment,
+  type CreateAppointmentRequest,
+  type ErrorCode,
+  type RefusalReason,
 } from "@app/contract";
-import type { ControlledTransaction, Kysely } from "kysely";
+import type { Kysely } from "kysely";
 import { writeAudit } from "../audit/audit.js";
 import type { Config } from "../config.js";
 import type { Database } from "../db/schema.js";
-import { isBusyError } from "../http/busy.js";
+import { rollbackQuietly, type Trx } from "../db/transaction.js";
+import { fieldOf, sqlStateOf } from "../error-fields.js";
+import { drawRetryAfterSeconds, isBusyError, type RetryAfterSeconds } from "../http/busy.js";
 import { problemBody } from "../http/problem.js";
 import type { StaffMember } from "../http/stand-in-staff.js";
 import {
@@ -25,12 +28,12 @@ import { resolveLocalStart } from "../time/local-time.js";
 import { ALTERNATIVES_RESERVE_MS, findAlternatives, type Alternative } from "./alternatives.js";
 import { findAppointmentRow, toAppointment } from "./appointment-view.js";
 import { candidates, freePairs, type FreeResources } from "./day-model.js";
-import { loadDayResources, type DayContext } from "./day-repo.js";
+import { liveBookingsOfVehicle, loadDayResources, type DayContext } from "./day-repo.js";
 import { Deadline } from "./deadline.js";
 import { identityLockKeys, takeDealershipLock, takeIdentityLocks, waitForLock } from "./locks.js";
 import { classifyRefusal } from "./refusal.js";
 import { requestHash } from "./request-hash.js";
-import { checkBookingTime, type TimeRuleViolation } from "./time-rules.js";
+import { checkBookingTime, staffWindow, type TimeRuleViolation } from "./time-rules.js";
 
 export interface BookDeps {
   db: Kysely<Database>;
@@ -46,18 +49,24 @@ export interface BookCommand {
   requestId: string;
 }
 
-export interface BookResult {
-  status: number;
-  body: Appointment | Problem;
+export type BookProblemStatus = 400 | 404 | 409 | 422 | 503;
+
+type BookProblemCode = {
+  [Code in ErrorCode]: (typeof errorStatus)[Code] extends BookProblemStatus ? Code : never;
+}[ErrorCode];
+
+export type BookReply =
+  { status: 201; body: Appointment } | { status: BookProblemStatus; body: Problem };
+
+export type BookResult = BookReply & {
   replayed: boolean;
-  retryAfterSeconds?: 1 | 2;
+  retryAfterSeconds?: RetryAfterSeconds;
   deadlockRetried: boolean;
   refusedVehicleId?: string | null;
-}
+};
 
 interface Answer {
-  status: number;
-  body: Appointment | Problem;
+  reply: BookReply;
   replayed: boolean;
   commit: boolean;
   outcome: BookingOutcome;
@@ -86,9 +95,7 @@ type Attempt =
   | { kind: "created"; appointmentId: string }
   | { kind: "refused"; reason: RefusalReason; vehicleId: string | null }
   | { kind: "ambiguous" }
-  | { kind: "rule"; code: ErrorCode };
-
-type Trx = ControlledTransaction<Database>;
+  | { kind: "rule"; code: BookProblemCode };
 
 interface Pair {
   bayId: string;
@@ -100,14 +107,15 @@ type Placement =
   | { kind: "conflict" }
   | { kind: "vehicle_busy" };
 
-const LIVE_STATUSES = ["confirmed", "arrived", "completed"] as const;
 const EXCLUSION_VIOLATION = "23P01";
 const VEHICLE_OVERLAP_CONSTRAINT = "appointment_vehicle_no_overlap";
 const DEADLOCK_DETECTED = "40P01";
 const CHANNEL = "staff";
 const STAFF_MIN_LEAD_MINUTES = 0;
 
-const ruleDetails: Partial<Record<ErrorCode, string>> = {
+const PROBLEM_STATUSES: readonly BookProblemStatus[] = [400, 404, 409, 422, 503];
+
+const ruleDetails: Partial<Record<BookProblemCode, string>> = {
   DST_GAP: "The local start does not exist in the dealership's time zone",
   DST_OVERLAP: "The local start happens twice in the dealership's time zone",
   OUTSIDE_WINDOW: "The start is outside the booking window",
@@ -116,27 +124,24 @@ const ruleDetails: Partial<Record<ErrorCode, string>> = {
   NOT_FOUND: "Service type not offered at this dealership",
 };
 
-function sqlStateOf(err: unknown): string | undefined {
-  if (!(err instanceof Error)) return undefined;
-  const code = (err as { code?: unknown }).code;
-  return typeof code === "string" ? code : undefined;
+function isBookProblemStatus(status: number): status is BookProblemStatus {
+  return PROBLEM_STATUSES.some((candidate) => candidate === status);
 }
 
-function constraintOf(err: unknown): unknown {
-  return err instanceof Error ? (err as { constraint?: unknown }).constraint : undefined;
-}
-
-function outcomeOf(code: ErrorCode): BookingOutcome {
+function outcomeOf(code: BookProblemCode): BookingOutcome {
   return code === "NOT_FOUND" ? "not_found" : "rule_violation";
 }
 
 function problemFor(
   run: Run,
-  code: ErrorCode,
+  code: BookProblemCode,
   detail: string,
   extensions?: Record<string, unknown>,
-) {
-  return problemBody(code, detail, run.cmd.requestId, extensions);
+): BookReply {
+  return {
+    status: errorStatus[code],
+    body: problemBody(code, detail, run.cmd.requestId, extensions),
+  };
 }
 
 async function claimKey(trx: Trx, run: Run): Promise<boolean> {
@@ -174,17 +179,18 @@ async function storeAnswer(
 async function storedProblem(
   trx: Trx,
   run: Run,
-  code: ErrorCode,
+  code: BookProblemCode,
   detail: string,
   extensions?: Record<string, unknown>,
-): Promise<Problem> {
-  const problem = problemFor(run, code, detail, extensions);
-  return (await storeAnswer(trx, run, problem.status, problem)) as Problem;
+): Promise<BookReply> {
+  const status = errorStatus[code];
+  const problem = problemBody(code, detail, run.cmd.requestId, extensions);
+  return { status, body: Problem.parse(await storeAnswer(trx, run, status, problem)) };
 }
 
-async function answerRule(trx: Trx, run: Run, code: ErrorCode): Promise<Answer> {
-  const body = await storedProblem(trx, run, code, ruleDetails[code] ?? "Request refused");
-  return { status: body.status, body, replayed: false, commit: true, outcome: outcomeOf(code) };
+async function answerRule(trx: Trx, run: Run, code: BookProblemCode): Promise<Answer> {
+  const reply = await storedProblem(trx, run, code, ruleDetails[code] ?? "Request refused");
+  return { reply, replayed: false, commit: true, outcome: outcomeOf(code) };
 }
 
 async function replayStored(trx: Trx, run: Run): Promise<Answer> {
@@ -196,17 +202,19 @@ async function replayStored(trx: Trx, run: Run): Promise<Answer> {
     .where("key", "=", idempotencyKey)
     .executeTakeFirstOrThrow();
   if (stored.request_hash !== run.hash) {
-    const body = problemFor(
+    const reply = problemFor(
       run,
       "IDEMPOTENCY_KEY_REUSED",
       "The key was already used with a different request",
     );
-    return { status: body.status, body, replayed: false, commit: false, outcome: "invalid" };
+    return { reply, replayed: false, commit: false, outcome: "invalid" };
   }
   if (stored.response_status !== 201) {
+    if (!isBookProblemStatus(stored.response_status)) {
+      throw new Error("Stored response status is not a booking answer");
+    }
     return {
-      status: stored.response_status,
-      body: stored.response_body as Problem,
+      reply: { status: stored.response_status, body: Problem.parse(stored.response_body) },
       replayed: true,
       commit: false,
       outcome: "replayed",
@@ -215,12 +223,11 @@ async function replayStored(trx: Trx, run: Run): Promise<Answer> {
   const appointmentId = String(stored.response_body.appointmentId);
   const row = await findAppointmentRow(trx, appointmentId);
   if (row === undefined || !staff.dealershipIds.includes(row.dealership_id)) {
-    const body = problemFor(run, "NOT_FOUND", "Dealership not found");
-    return { status: body.status, body, replayed: false, commit: false, outcome: "not_found" };
+    const reply = problemFor(run, "NOT_FOUND", "Dealership not found");
+    return { reply, replayed: false, commit: false, outcome: "not_found" };
   }
   return {
-    status: 201,
-    body: toAppointment(row),
+    reply: { status: 201, body: toAppointment(row) },
     replayed: true,
     commit: false,
     outcome: "replayed",
@@ -242,16 +249,13 @@ function timeRuleViolation(run: Run, slot: Slot, day: DayContext): TimeRuleViola
 }
 
 async function vehicleBusy(trx: Trx, vehicleId: string, slot: Slot): Promise<boolean> {
-  const overlapping = await trx
-    .selectFrom("appointment")
-    .select("id")
-    .where("vehicle_id", "=", vehicleId)
-    .where("status", "in", LIVE_STATUSES)
-    .where("starts_at", "<", slot.end.toInstant().toString())
-    .where("ends_at", ">", slot.start.toInstant().toString())
-    .limit(1)
-    .executeTakeFirst();
-  return overlapping !== undefined;
+  const overlapping = await liveBookingsOfVehicle(
+    trx,
+    vehicleId,
+    slot.start.toInstant(),
+    slot.end.toInstant(),
+  );
+  return overlapping.length > 0;
 }
 
 async function lockVehicle(trx: Trx, run: Run, vehicleId: string): Promise<void> {
@@ -306,7 +310,7 @@ async function insertFirstFree(
       } catch (err) {
         if (sqlStateOf(err) !== EXCLUSION_VIOLATION) throw err;
         await candidate.rollbackToSavepoint("candidate").execute();
-        const vehicleBusy = constraintOf(err) === VEHICLE_OVERLAP_CONSTRAINT;
+        const vehicleBusy = fieldOf(err, "constraint") === VEHICLE_OVERLAP_CONSTRAINT;
         const outcome = vehicleBusy ? "vehicle_busy" : "conflict";
         span.setAttribute("outcome", outcome);
         return { kind: outcome };
@@ -454,8 +458,7 @@ async function answerAttempt(
     const row = await findAppointmentRow(trx, attempt.appointmentId);
     if (row === undefined) throw new Error("Created appointment is not readable");
     return {
-      status: 201,
-      body: toAppointment(row),
+      reply: { status: 201, body: toAppointment(row) },
       replayed: false,
       commit: true,
       outcome: "created",
@@ -463,22 +466,21 @@ async function answerAttempt(
   }
   if (attempt.kind === "rule") return answerRule(trx, run, attempt.code);
   if (attempt.kind === "ambiguous") {
-    const body = await storedProblem(
+    const reply = await storedProblem(
       trx,
       run,
       "VEHICLE_AMBIGUOUS",
       "The vehicle identifiers match more than one vehicle",
     );
     return {
-      status: body.status,
-      body,
+      reply,
       replayed: false,
       commit: true,
       outcome: "refused",
       refusal: "vehicle_ambiguous",
     };
   }
-  const body = await storedProblem(
+  const reply = await storedProblem(
     trx,
     run,
     "SLOT_UNAVAILABLE",
@@ -486,19 +488,13 @@ async function answerAttempt(
     { reason: attempt.reason, ...(alternatives === undefined ? {} : { alternatives }) },
   );
   return {
-    status: body.status,
-    body,
+    reply,
     replayed: false,
     commit: true,
     outcome: "refused",
     refusal: attempt.reason,
     refusedVehicleId: attempt.vehicleId,
   };
-}
-
-function latestBookableDate(run: Run, slot: Slot): Temporal.PlainDate {
-  const { timeZone, horizonDays } = slot.day.dealership;
-  return run.now.toZonedDateTimeISO(timeZone).toPlainDate().add({ days: horizonDays });
 }
 
 async function suggestAlternatives(
@@ -519,8 +515,7 @@ async function suggestAlternatives(
       requested: Temporal.PlainDateTime.from(run.cmd.request.localStart),
       count: asked.count,
       withinDays: asked.withinDays,
-      now: run.now,
-      latestDate: latestBookableDate(run, slot),
+      window: staffWindow(run.now, slot.day.dealership.timeZone, slot.day.dealership.horizonDays),
       vehicleId,
       deadline: run.deadline,
       onFound: (soFar) => {
@@ -549,10 +544,10 @@ async function placeBooking(trx: Trx, run: Run, slot: Slot): Promise<Answer> {
 }
 
 function invalidPhone(run: Run): Answer {
-  const body = problemFor(run, "VALIDATION_FAILED", "Request validation failed", {
+  const reply = problemFor(run, "VALIDATION_FAILED", "Request validation failed", {
     errors: [{ path: "contact.phone", message: "Not a valid phone number" }],
   });
-  return { status: body.status, body, replayed: false, commit: false, outcome: "invalid" };
+  return { reply, replayed: false, commit: false, outcome: "invalid" };
 }
 
 async function decide(trx: Trx, run: Run): Promise<Answer> {
@@ -562,8 +557,8 @@ async function decide(trx: Trx, run: Run): Promise<Answer> {
   if (!claimed) return replayStored(trx, run);
 
   if (!staff.dealershipIds.includes(request.dealershipId)) {
-    const body = await storedProblem(trx, run, "NOT_FOUND", "Dealership not found");
-    return { status: body.status, body, replayed: false, commit: true, outcome: "not_found" };
+    const reply = await storedProblem(trx, run, "NOT_FOUND", "Dealership not found");
+    return { reply, replayed: false, commit: true, outcome: "not_found" };
   }
   const day = await loadDayResources(trx, {
     dealershipId: request.dealershipId,
@@ -598,14 +593,6 @@ async function decide(trx: Trx, run: Run): Promise<Answer> {
   return placeBooking(trx, run, slot);
 }
 
-async function rollbackQuietly(trx: Trx): Promise<void> {
-  if (trx.isCommitted || trx.isRolledBack) return;
-  await trx
-    .rollback()
-    .execute()
-    .catch(() => undefined);
-}
-
 async function transact(run: Run): Promise<Answer> {
   return withSpan("booking.transaction", {}, async () => {
     const trx = await run.deps.db.startTransaction().setIsolationLevel("read committed").execute();
@@ -622,9 +609,9 @@ async function transact(run: Run): Promise<Answer> {
 }
 
 function busy(run: Run, deadlockRetried: boolean): BookResult {
-  const body = problemFor(run, "RESOURCE_BUSY", "Busy, retry shortly");
-  const retryAfterSeconds = run.deps.random() < 0.5 ? 1 : 2;
-  return { status: body.status, body, replayed: false, retryAfterSeconds, deadlockRetried };
+  const reply = problemFor(run, "RESOURCE_BUSY", "Busy, retry shortly");
+  const retryAfterSeconds = drawRetryAfterSeconds(run.deps.random);
+  return { ...reply, replayed: false, retryAfterSeconds, deadlockRetried };
 }
 
 export async function book(deps: BookDeps, cmd: BookCommand): Promise<BookResult> {
@@ -651,8 +638,7 @@ export async function book(deps: BookDeps, cmd: BookCommand): Promise<BookResult
           metrics.bookingRefusals.add(1, { reason: answer.refusal });
         }
         return {
-          status: answer.status,
-          body: answer.body,
+          ...answer.reply,
           replayed: answer.replayed,
           deadlockRetried,
           ...(answer.refusedVehicleId === undefined

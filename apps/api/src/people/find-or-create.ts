@@ -1,5 +1,5 @@
 import type { ContactInput, VehicleIdentifierInput } from "@app/contract";
-import type { Kysely } from "kysely";
+import type { Transaction } from "kysely";
 import { writeAudit } from "../audit/audit.js";
 import type { Database } from "../db/schema.js";
 import { normaliseEmail, normalisePhone } from "./normalise.js";
@@ -11,7 +11,7 @@ export type VehicleMatch = { vehicleId: string; created: boolean } | { ambiguous
 const CONTACT_FIELDS = ["name", "email", "phone"];
 
 async function oldestCustomerWith(
-  trx: Kysely<Database>,
+  trx: Transaction<Database>,
   dealerGroupId: string,
   column: "email_normalised" | "phone_normalised",
   value: string,
@@ -30,7 +30,7 @@ async function oldestCustomerWith(
 }
 
 export async function findOrCreateCustomer(
-  trx: Kysely<Database>,
+  trx: Transaction<Database>,
   args: {
     dealerGroupId: string;
     contact: ContactInput;
@@ -86,7 +86,7 @@ export async function findOrCreateCustomer(
 }
 
 export async function findOrCreateVehicle(
-  trx: Kysely<Database>,
+  trx: Transaction<Database>,
   args: {
     dealerGroupId: string;
     identifiers: NormalisedIdentifier[];

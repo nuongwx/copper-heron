@@ -1,15 +1,13 @@
 import type { Kysely } from "kysely";
-import { parseDbInstant } from "../db/pool.js";
 import type { Database } from "../db/schema.js";
 import { withSpan } from "../telemetry/spans.js";
 import { resolveLocalStart } from "../time/local-time.js";
 import { freeStarts, type FreeStart, type Interval } from "./day-model.js";
-import { loadDayResources } from "./day-repo.js";
+import { liveBookingsOfVehicle, loadDayResources } from "./day-repo.js";
 import type { Deadline } from "./deadline.js";
+import type { BookingWindow } from "./time-rules.js";
 
 export const ALTERNATIVES_RESERVE_MS = 250;
-
-const LIVE_STATUSES = ["confirmed", "arrived", "completed"] as const;
 
 export interface Alternative {
   localStart: string;
@@ -27,8 +25,7 @@ export interface FindAlternativesArgs {
   requested: Temporal.PlainDateTime;
   count: number;
   withinDays: number;
-  now: Temporal.Instant;
-  latestDate: Temporal.PlainDate;
+  window: BookingWindow;
   vehicleId: string | null;
   deadline: Deadline;
   onFound?: (found: Alternative[]) => void;
@@ -83,25 +80,6 @@ export function rankAlternatives(
   return [...sameDay, ...laterDays].slice(0, count).map(toAlternative);
 }
 
-async function liveBookingsOf(
-  db: Kysely<Database>,
-  vehicleId: string | null,
-  from: Temporal.Instant,
-): Promise<Interval[]> {
-  if (vehicleId === null) return [];
-  const rows = await db
-    .selectFrom("appointment")
-    .select(["starts_at", "ends_at"])
-    .where("vehicle_id", "=", vehicleId)
-    .where("status", "in", LIVE_STATUSES)
-    .where("ends_at", ">", from.toString())
-    .execute();
-  return rows.map((row) => ({
-    from: parseDbInstant(row.starts_at),
-    to: parseDbInstant(row.ends_at),
-  }));
-}
-
 function clashes(
   bookings: Interval[],
   date: Temporal.PlainDate,
@@ -124,16 +102,19 @@ async function searchDays(
   db: Kysely<Database>,
   args: FindAlternativesArgs,
 ): Promise<Alternative[]> {
-  const earliest = args.now.round({ smallestUnit: "minute", roundingMode: "floor" });
+  const { earliest, lastDate } = args.window;
   const days: AlternativeDay[] = [];
   let found: Alternative[] = [];
   let vehicleBookings: Interval[] | null = null;
   for (let offset = 0; offset <= args.withinDays; offset += 1) {
     const date = args.requested.toPlainDate().add({ days: offset });
-    if (Temporal.PlainDate.compare(date, args.latestDate) > 0) break;
+    if (Temporal.PlainDate.compare(date, lastDate) > 0) break;
     if (args.deadline.remainingMs() < ALTERNATIVES_RESERVE_MS) break;
     await args.deadline.applyTo(db);
-    vehicleBookings ??= await liveBookingsOf(db, args.vehicleId, earliest);
+    vehicleBookings ??=
+      args.vehicleId === null
+        ? []
+        : await liveBookingsOfVehicle(db, args.vehicleId, earliest, null);
     const bookings = vehicleBookings;
     const day = await loadDayResources(db, {
       dealershipId: args.dealershipId,
@@ -151,7 +132,7 @@ async function searchDays(
       durationMinutes,
       res: day.res,
       earliest,
-      latestDate: args.latestDate,
+      latestDate: lastDate,
     }).filter((start) => !clashes(bookings, date, start, timeZone, durationMinutes));
     days.push({ date, starts });
     found = rankAlternatives(args.requested, days, args.count);

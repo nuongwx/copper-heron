@@ -5,6 +5,7 @@ import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { Database } from "../db/schema.js";
 import { problem } from "../http/problem.js";
+import { gateProblems, lookupProblems } from "./problem-responses.js";
 
 export const DealershipParams = z.object({ id: z.uuid() });
 
@@ -19,7 +20,7 @@ export function registerReferenceRoutes(app: FastifyInstance, db: Kysely<Databas
 
   api.get(
     "/dealerships",
-    { schema: { response: { 200: z.array(Dealership) } } },
+    { schema: { response: { 200: z.array(Dealership), ...gateProblems } } },
     async (request) => {
       const ids = request.staff.dealershipIds;
       if (ids.length === 0) return [];
@@ -42,7 +43,12 @@ export function registerReferenceRoutes(app: FastifyInstance, db: Kysely<Databas
 
   api.get(
     "/dealerships/:id/service-types",
-    { schema: { params: DealershipParams, response: { 200: z.array(ServiceType) } } },
+    {
+      schema: {
+        params: DealershipParams,
+        response: { 200: z.array(ServiceType), ...lookupProblems },
+      },
+    },
     async (request) => {
       requireDealershipAccess(request, request.params.id);
       const rows = await db

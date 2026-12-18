@@ -12,10 +12,9 @@ import pg from "pg";
 import { Agent, request, type Dispatcher } from "undici";
 import { z } from "zod";
 import { runCommandLine } from "../src/command-line.js";
+import { LIVE_STATUSES } from "../src/db/schema.js";
 import { RILEY_ID } from "../src/seed/fixtures.js";
-
-const LAST_WEEKDAY = 5;
-const LIVE_STATUSES = ["confirmed", "arrived", "completed"];
+import { firstDayWithStart, SEARCH_DAYS, weekdaysAfter } from "./race-days.js";
 
 interface Options {
   n: number;
@@ -102,12 +101,6 @@ class Api {
   }
 }
 
-function nextWeekday(timeZone: string): Temporal.PlainDate {
-  let date = Temporal.Now.plainDateISO(timeZone).add({ days: 1 });
-  while (date.dayOfWeek > LAST_WEEKDAY) date = date.add({ days: 1 });
-  return date;
-}
-
 async function findTarget(api: Api, code: string): Promise<Target> {
   const dealerships = await api.get("/api/dealerships", z.array(Dealership));
   for (const dealership of dealerships) {
@@ -117,16 +110,24 @@ async function findTarget(api: Api, code: string): Promise<Target> {
     );
     const serviceType = serviceTypes.find((candidate) => candidate.code === code);
     if (serviceType === undefined) continue;
-    const date = nextWeekday(dealership.timeZone);
-    const query = new URLSearchParams({ serviceTypeId: serviceType.id, date: date.toString() });
-    const availability = await api.get(
-      `/api/dealerships/${dealership.id}/availability?${query.toString()}`,
-      Availability,
-    );
-    const first = availability.starts.at(0);
-    if (first === undefined)
-      throw new Error(`No free ${code} start at ${dealership.name} on ${date.toString()}`);
-    return { dealership, serviceType, date, localTime: first.localTime, capacity: first.capacity };
+    const dates = weekdaysAfter(Temporal.Now.plainDateISO(dealership.timeZone), SEARCH_DAYS);
+    const found = await firstDayWithStart(dates, async (date) => {
+      const query = new URLSearchParams({ serviceTypeId: serviceType.id, date: date.toString() });
+      const availability = await api.get(
+        `/api/dealerships/${dealership.id}/availability?${query.toString()}`,
+        Availability,
+      );
+      return availability.starts;
+    });
+    if (found === null) {
+      const from = dates.at(0)?.toString() ?? "-";
+      const to = dates.at(-1)?.toString() ?? "-";
+      throw new Error(
+        `No free ${code} start at ${dealership.name} on any weekday from ${from} to ${to}`,
+      );
+    }
+    const { date, start } = found;
+    return { dealership, serviceType, date, localTime: start.localTime, capacity: start.capacity };
   }
   throw new Error(`No dealership of this staff member offers ${code}`);
 }
