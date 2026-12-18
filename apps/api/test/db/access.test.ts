@@ -36,8 +36,9 @@ describe("database access", () => {
   });
 
   it("a wait for a connection past the connect timeout is a busy error", async () => {
-    const pool = createPool(t.app.url, { max: 1, connectionTimeoutMillis: 50 });
+    const pool = createPool(t.app.url, { max: 1, connectionTimeoutMillis: 5000 });
     const held = await pool.connect();
+    pool.options.connectionTimeoutMillis = 50;
     try {
       const err: unknown = await pool.connect().then(
         (client) => {
@@ -46,6 +47,7 @@ describe("database access", () => {
         },
         (e: unknown) => e,
       );
+      expect(err).toMatchObject({ message: "timeout exceeded when trying to connect" });
       expect(isBusyError(err)).toBe(true);
     } finally {
       held.release();
