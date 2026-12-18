@@ -110,6 +110,26 @@ trace_is_stored() {
   [[ $(status_of "$JAEGER/api/v3/traces/$1") == 200 ]]
 }
 
+expect_migration_tables_read_only() {
+  local when=$1 table readable
+  expect_refused_as_app "insert into kysely_migration $when" \
+    "insert into kysely_migration (name, timestamp) values ('smoke_intruder', 'now')"
+  expect_refused_as_app "update kysely_migration $when" \
+    "update kysely_migration set timestamp = timestamp"
+  expect_refused_as_app "insert into kysely_migration_lock $when" \
+    "insert into kysely_migration_lock (id, is_locked) values ('smoke_intruder', 0)"
+  expect_refused_as_app "update kysely_migration_lock $when" \
+    "update kysely_migration_lock set is_locked = 1"
+  for table in kysely_migration kysely_migration_lock; do
+    expect_refused_as_app "delete from $table $when" "delete from $table"
+    expect_refused_as_app "truncate $table $when" "truncate table $table"
+    readable=$(as_app --command="select count(*) > 0 from $table") ||
+      fail "the app user could not read $table $when: $readable"
+    [[ $readable == t ]] || fail "the app user read no rows from $table $when"
+    pass "the app user reads $table $when"
+  done
+}
+
 compose up --build --detach
 
 retry_for 60 health_is_ok || fail "$API/health did not answer 200 within 60 s"
@@ -155,6 +175,7 @@ expect_refused_as_app "create temporary table" "create temporary table smoke_int
 expect_refused_as_app "alter table" "alter table dealer_group add column smoke_intruder int"
 expect_refused_as_app "delete" "delete from audit_entry"
 expect_refused_as_app "truncate" "truncate table audit_entry"
+expect_migration_tables_read_only "after the first migrate"
 
 written=$(as_app \
   --command="insert into dealer_group (id, name, region) values ('$SMOKE_GROUP_ID', 'Smoke check', 'uk')" \
@@ -166,6 +187,7 @@ pass "the app user inserted a dealer group and read it back ($written)"
 compose run --rm --no-deps migrate >/dev/null || fail "a second migrate and seed run failed"
 pass "a second migrate and seed run on the seeded database exited 0"
 retry_for 10 ready_is_ok || fail "$API/ready did not stay 200 after the second run"
+expect_migration_tables_read_only "after the second migrate"
 
 metrics_status=$(status_of "$API/metrics")
 [[ $metrics_status == 404 ]] || fail "$API/metrics answered $metrics_status, expected 404"
