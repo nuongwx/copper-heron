@@ -139,6 +139,11 @@ Typecheck, lint, all tests, format check and the OpenAPI drift check (`pnpm --fi
 
 The API tests run under `TZ=Pacific/Kiritimati` so nothing passes by relying on the machine's zone. `API_TEST_MAX_WORKERS` (default 4) limits parallel test files.
 
+## Known limits
+
+- The debug pane's request inspector keeps its scroll position, so new rows can arrive above the visible part of the list.
+- The web form has no identifier country field, so the US VIN check-digit rule is enforced only for requests that send `country: "US"` directly to the API.
+
 ## Built and designed
 
 | Built                                                                                                                                                               | Designed, not built                                                                                                |
