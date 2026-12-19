@@ -284,6 +284,15 @@ export async function capacityAt(
   date: string,
   time: string,
 ): Promise<number> {
+  const [capacity] = await capacitiesAt(serviceTypeId, date, [time]);
+  return capacity;
+}
+
+export async function capacitiesAt(
+  serviceTypeId: string,
+  date: string,
+  times: string[],
+): Promise<number[]> {
   const plainDate = Temporal.PlainDate.from(date);
   const day = await loadDayResources(t.owner.db, {
     dealershipId: RIVERSIDE_ID,
@@ -306,7 +315,7 @@ export async function capacityAt(
       .toPlainDate()
       .add({ days: day.dealership.horizonDays }),
   });
-  return starts.find((start) => start.localTime === time)?.capacity ?? 0;
+  return times.map((time) => starts.find((start) => start.localTime === time)?.capacity ?? 0);
 }
 
 export async function saturdayTechnicians(): Promise<string[]> {

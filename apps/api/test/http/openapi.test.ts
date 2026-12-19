@@ -28,14 +28,20 @@ const OpenApiDocument = z.looseObject({
 type OpenApiDocument = z.infer<typeof OpenApiDocument>;
 
 const expectedProblems: Array<[method: string, path: string, statuses: string[]]> = [
-  ["get", "/api/dealerships", ["401", "503"]],
-  ["get", "/api/dealerships/{id}/service-types", ["400", "401", "404", "503"]],
-  ["get", "/api/dealerships/{id}/availability", ["400", "401", "404", "503"]],
-  ["post", "/api/appointments", ["400", "401", "404", "409", "422", "503"]],
-  ["get", "/api/appointments", ["400", "401", "404", "503"]],
-  ["get", "/api/appointments/{id}", ["400", "401", "404", "503"]],
-  ["post", "/api/appointments/{id}/cancel", ["400", "401", "404", "409", "503"]],
+  ["get", "/api/dealerships", ["401", "500", "503"]],
+  ["get", "/api/dealerships/{id}/service-types", ["400", "401", "404", "500", "503"]],
+  ["get", "/api/dealerships/{id}/availability", ["400", "401", "404", "500", "503"]],
+  ["post", "/api/appointments", ["400", "401", "404", "409", "413", "415", "422", "500", "503"]],
+  ["get", "/api/appointments", ["400", "401", "404", "500", "503"]],
+  ["get", "/api/appointments/{id}", ["400", "401", "404", "500", "503"]],
+  [
+    "post",
+    "/api/appointments/{id}/cancel",
+    ["400", "401", "404", "409", "413", "415", "500", "503"],
+  ],
 ];
+
+const PROBLEM_MEDIA_TYPE = "application/problem+json";
 
 const problemMembers = ["type", "title", "status", "detail", "code", "requestId"];
 
@@ -84,14 +90,42 @@ function operation(method: string, path: string) {
 describe("OpenAPI error responses", () => {
   it.each(expectedProblems)("%s %s lists its problem responses", (method, path, statuses) => {
     const responses = operation(method, path).responses;
+    expect(Object.keys(responses), `${method} ${path}`).toEqual(expect.arrayContaining(statuses));
     for (const status of statuses) {
-      const schema = entry(entry(responses, status)?.content, "application/json")?.schema;
+      const schema = entry(entry(responses, status)?.content, PROBLEM_MEDIA_TYPE)?.schema;
+      expect(schema, `${method} ${path} ${status}`).toBeDefined();
       for (const required of requiredMembers(schema)) {
         expect(required, `${method} ${path} ${status}`).toEqual(
           expect.arrayContaining(problemMembers),
         );
       }
     }
+  });
+
+  it("labels every error response application/problem+json and nothing else", () => {
+    const errorEntries = Object.entries(document.paths).flatMap(([path, methods]) =>
+      Object.entries(methods).flatMap(([method, op]) =>
+        Object.entries(op.responses)
+          .filter(([status]) => Number(status) >= 400)
+          .map(([status, response]) => ({
+            where: `${method} ${path} ${status}`,
+            mediaTypes: Object.keys(response.content ?? {}),
+          })),
+      ),
+    );
+    expect(errorEntries.length).toBeGreaterThan(0);
+    for (const { where, mediaTypes } of errorEntries) {
+      expect(mediaTypes, where).toEqual([PROBLEM_MEDIA_TYPE]);
+    }
+  });
+
+  it.each([
+    ["post", "/api/appointments"],
+    ["post", "/api/appointments/{id}/cancel"],
+  ])("%s %s declares body too large, unsupported media type and internal error", (method, path) => {
+    expect(Object.keys(operation(method, path).responses)).toEqual(
+      expect.arrayContaining(["413", "415", "500"]),
+    );
   });
 
   it("lists 401 on every /api operation", () => {

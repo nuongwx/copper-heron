@@ -16,6 +16,7 @@ export interface ApiRequest<T> {
   idempotencyKey?: string;
   staffId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export type ApiResult<T> =
@@ -97,9 +98,12 @@ function isSuccess(status: number): boolean {
 
 async function exchange(req: ApiRequest<unknown>): Promise<Answer> {
   const controller = new AbortController();
-  const timer = setTimeout(() => {
+  const abort = () => {
     controller.abort();
-  }, req.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  };
+  const timer = setTimeout(abort, req.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  if (req.signal?.aborted === true) abort();
+  req.signal?.addEventListener("abort", abort);
   let response: Response | null = null;
   try {
     response = await fetch(req.path, {
@@ -113,6 +117,7 @@ async function exchange(req: ApiRequest<unknown>): Promise<Answer> {
     return { ...unanswered, requestId: response?.headers.get("x-request-id") ?? null };
   } finally {
     clearTimeout(timer);
+    req.signal?.removeEventListener("abort", abort);
   }
 }
 

@@ -1,3 +1,4 @@
+import type { Appointment } from "@app/contract";
 import { describe, expect, it } from "vitest";
 import type { BookResult } from "../../src/booking/book.js";
 import type { CancelResult } from "../../src/booking/cancel.js";
@@ -9,9 +10,12 @@ import {
   bookingRequest,
   bookOn,
   cancelOn,
+  capacitiesAt,
   capacityAt,
+  dealershipLockWaiters,
   fill,
   freshDay,
+  holdDealershipLock,
   ids,
   insertBlock,
   isSlotRefusal,
@@ -27,12 +31,20 @@ import {
   sleep,
   STAGGER_STEP_MS,
   useRaceDatabase,
+  waitForLockWaits,
   WEDNESDAY,
   withRace,
 } from "../support/booking-race.js";
 import { runParallel } from "../support/parallel.js";
 
 useRaceDatabase();
+
+const QUEUED_STARTS = ["10:00", "12:00", "14:00"];
+const CANCELLED_PER_START = [0, 1, 2];
+
+function queuedStartOf(racer: number): string {
+  return QUEUED_STARTS[racer % QUEUED_STARTS.length];
+}
 
 describe("booking races", { timeout: RACE_TIMEOUT_MS }, () => {
   it("parallel bookings for one alignment slot: exactly one wins", async ({ task }) => {
@@ -101,6 +113,60 @@ describe("booking races", { timeout: RACE_TIMEOUT_MS }, () => {
     });
     task.meta.race = { capacity, created, ...timing };
     expect(created.some((wins) => wins >= 1)).toBe(true);
+  });
+
+  it("bookings queued behind cancels use every freed slot", async ({ task }) => {
+    const created: number[] = [];
+    const timing = await withRace(RACE_POOL_MAX, async (race) => {
+      for (let rep = 0; rep < REPETITIONS; rep++) {
+        await freshDay();
+        const victims: Appointment[] = [];
+        for (const [s, time] of QUEUED_STARTS.entries()) {
+          const capacity = await capacityAt(ids.serviceTypes.oil, WEDNESDAY, time);
+          expect(capacity).toBeGreaterThanOrEqual(CANCELLED_PER_START[s]);
+          const localStart = `${WEDNESDAY}T${time}`;
+          const booked = await fill(race, () => bookingRequest({ localStart }), capacity);
+          victims.push(...booked.slice(0, CANCELLED_PER_START[s]));
+        }
+        expect(await capacitiesAt(ids.serviceTypes.oil, WEDNESDAY, QUEUED_STARTS)).toEqual(
+          QUEUED_STARTS.map(() => 0),
+        );
+        const cancelAfterMs = rep * STAGGER_STEP_MS;
+        const held = await holdDealershipLock(race.db);
+        let results: BookResult[];
+        try {
+          const cancels = runParallel(victims.length, (i) =>
+            sleep(cancelAfterMs).then(() => cancelOn(race, victims[i].id)),
+          );
+          const bookings = runParallel(RACERS, (i) =>
+            bookOn(race, bookingRequest({ localStart: `${WEDNESDAY}T${queuedStartOf(i)}` })),
+          );
+          void bookings.catch(() => undefined);
+          expect((await cancels).map((outcome) => outcome.status)).toEqual(victims.map(() => 200));
+          await waitForLockWaits(dealershipLockWaiters(), RACERS);
+          expect(await capacitiesAt(ids.serviceTypes.oil, WEDNESDAY, QUEUED_STARTS)).toEqual(
+            CANCELLED_PER_START,
+          );
+          await held.release();
+          results = await bookings;
+        } finally {
+          await held.release();
+        }
+        const left = await capacitiesAt(ids.serviceTypes.oil, WEDNESDAY, QUEUED_STARTS);
+        const refusedWhileFree = results
+          .map((result, i) => ({ result, start: queuedStartOf(i) }))
+          .filter(({ result }) => result.status !== 201)
+          .filter(({ start }) => left[QUEUED_STARTS.indexOf(start)] > 0)
+          .map(({ result, start }) => `${start} ${String(result.status)}`);
+        expect(refusedWhileFree).toEqual([]);
+        const wins = results.filter((result) => result.status === 201).length;
+        created.push(wins);
+        expect(wins).toBe(victims.length);
+        expect(results.filter(isSlotRefusal)).toHaveLength(RACERS - wins);
+        expect(await liveOverlaps()).toEqual([]);
+      }
+    });
+    task.meta.race = { created, ...timing };
   });
 
   it("booking versus blocked time (random)", async ({ task }) => {

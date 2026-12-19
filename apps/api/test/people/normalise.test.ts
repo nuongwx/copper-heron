@@ -51,9 +51,16 @@ describe("normalisePhone", () => {
     expect(normalisePhone("028 3822 9999", "vn")).toBe("+842838229999");
   });
 
-  it("refuses a country code libphonenumber does not know", () => {
-    expect(() => normalisePhone("020 7946 0000", "ZZ")).toThrow(RangeError);
-    expect(() => normalisePhone("+44 20 7946 0000", "G")).toThrow(RangeError);
+  it("reads an international number whatever the dealership's country", () => {
+    expect(normalisePhone("+64 21 123 4567", "AQ")).toBe("+64211234567");
+    expect(normalisePhone("+44 20 7946 0000", "ZZ")).toBe("+442079460000");
+    expect(normalisePhone("+44 20 7946 0000", "G")).toBe("+442079460000");
+  });
+
+  it("finds no number in a national form under a country libphonenumber does not know", () => {
+    expect(normalisePhone("021 123 4567", "AQ")).toBeNull();
+    expect(normalisePhone("020 7946 0000", "ZZ")).toBeNull();
+    expect(normalisePhone("020 7946 0000", "G")).toBeNull();
   });
 });
 
