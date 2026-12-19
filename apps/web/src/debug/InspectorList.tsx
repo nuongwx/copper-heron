@@ -107,7 +107,9 @@ function InspectorRow({ entry }: InspectorRowProps) {
       {entry.problemBody !== null && (
         <details className="inspector-body">
           <summary>Error body</summary>
-          <pre>{entry.problemBody}</pre>
+          <pre tabIndex={0} role="group" aria-label={`Error body of ${entry.method} ${entry.path}`}>
+            {entry.problemBody}
+          </pre>
         </details>
       )}
     </li>

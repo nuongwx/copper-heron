@@ -24,16 +24,21 @@ import { normaliseEmail, normaliseIdentifier, normalisePhone } from "../people/n
 import { metrics, type BookingOutcome, type RefusalMetricReason } from "../telemetry/metrics.js";
 import { withSpan } from "../telemetry/spans.js";
 import type { Clock } from "../time/clock.js";
-import { resolveLocalStart } from "../time/local-time.js";
+import { resolveLocalStart, type LocalStartResult } from "../time/local-time.js";
 import { ALTERNATIVES_RESERVE_MS, findAlternatives, type Alternative } from "./alternatives.js";
 import { findAppointmentRow, toAppointment } from "./appointment-view.js";
 import { candidates, freePairs, type FreeResources } from "./day-model.js";
 import { liveBookingsOfVehicle, loadDayResources, type DayContext } from "./day-repo.js";
 import { Deadline } from "./deadline.js";
 import { identityLockKeys, takeDealershipLock, takeIdentityLocks, waitForLock } from "./locks.js";
-import { classifyRefusal } from "./refusal.js";
+import { classifyRefusal, refusalDetails } from "./refusal.js";
 import { requestHash } from "./request-hash.js";
-import { checkBookingTime, staffWindow, type TimeRuleViolation } from "./time-rules.js";
+import {
+  checkBookingTime,
+  staffWindow,
+  type OutsideHoursCause,
+  type TimeRuleRefusal,
+} from "./time-rules.js";
 
 export interface BookDeps {
   db: Kysely<Database>;
@@ -91,11 +96,16 @@ interface Slot {
   identifiers: NormalisedIdentifier[];
 }
 
+type RuleRefusal =
+  TimeRuleRefusal | { code: Extract<LocalStartResult, { ok: false }>["code"] | "NOT_FOUND" };
+
+type RuleCode = RuleRefusal["code"];
+
 type Attempt =
   | { kind: "created"; appointmentId: string }
   | { kind: "refused"; reason: RefusalReason; vehicleId: string | null }
   | { kind: "ambiguous" }
-  | { kind: "rule"; code: BookProblemCode };
+  | { kind: "rule"; refusal: RuleRefusal };
 
 interface Pair {
   bayId: string;
@@ -115,14 +125,25 @@ const STAFF_MIN_LEAD_MINUTES = 0;
 
 const PROBLEM_STATUSES: readonly BookProblemStatus[] = [400, 404, 409, 422, 503];
 
-const ruleDetails: Partial<Record<BookProblemCode, string>> = {
+const ruleDetails: Record<Exclude<RuleCode, "OUTSIDE_HOURS">, string> = {
   DST_GAP: "The local start does not exist in the dealership's time zone",
   DST_OVERLAP: "The local start happens twice in the dealership's time zone",
   OUTSIDE_WINDOW: "The start is outside the booking window",
   OFF_GRID: "The start is not on the slot grid",
-  OUTSIDE_HOURS: "The appointment does not fit the opening hours",
   NOT_FOUND: "Service type not offered at this dealership",
 };
+
+const outsideHoursDetails: Record<OutsideHoursCause, string> = {
+  closed_day: "The dealership is closed on that day.",
+  closure: "The dealership is closed for part or all of that time.",
+  opening_hours: "The appointment does not fit the opening hours",
+};
+
+function ruleDetail(refusal: RuleRefusal): string {
+  return refusal.code === "OUTSIDE_HOURS"
+    ? outsideHoursDetails[refusal.cause]
+    : ruleDetails[refusal.code];
+}
 
 function isBookProblemStatus(status: number): status is BookProblemStatus {
   return PROBLEM_STATUSES.some((candidate) => candidate === status);
@@ -188,9 +209,9 @@ async function storedProblem(
   return { status, body: Problem.parse(await storeAnswer(trx, run, status, problem)) };
 }
 
-async function answerRule(trx: Trx, run: Run, code: BookProblemCode): Promise<Answer> {
-  const reply = await storedProblem(trx, run, code, ruleDetails[code] ?? "Request refused");
-  return { reply, replayed: false, commit: true, outcome: outcomeOf(code) };
+async function answerRule(trx: Trx, run: Run, refusal: RuleRefusal): Promise<Answer> {
+  const reply = await storedProblem(trx, run, refusal.code, ruleDetail(refusal));
+  return { reply, replayed: false, commit: true, outcome: outcomeOf(refusal.code) };
 }
 
 async function replayStored(trx: Trx, run: Run): Promise<Answer> {
@@ -234,7 +255,7 @@ async function replayStored(trx: Trx, run: Run): Promise<Answer> {
   };
 }
 
-function timeRuleViolation(run: Run, slot: Slot, day: DayContext): TimeRuleViolation | null {
+function timeRuleViolation(run: Run, slot: Slot, day: DayContext): TimeRuleRefusal | null {
   return checkBookingTime({
     start: slot.start,
     durationMinutes: day.serviceType.durationMinutes,
@@ -421,9 +442,9 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
     serviceTypeId: serviceType.id,
     date: slot.start.toPlainDate(),
   });
-  if (fresh === null) return { kind: "rule", code: "NOT_FOUND" };
+  if (fresh === null) return { kind: "rule", refusal: { code: "NOT_FOUND" } };
   const violation = timeRuleViolation(run, slot, fresh);
-  if (violation !== null) return { kind: "rule", code: violation };
+  if (violation !== null) return { kind: "rule", refusal: violation };
   const free = freePairs(
     fresh.res,
     slot.start.toInstant(),
@@ -464,7 +485,7 @@ async function answerAttempt(
       outcome: "created",
     };
   }
-  if (attempt.kind === "rule") return answerRule(trx, run, attempt.code);
+  if (attempt.kind === "rule") return answerRule(trx, run, attempt.refusal);
   if (attempt.kind === "ambiguous") {
     const reply = await storedProblem(
       trx,
@@ -480,13 +501,10 @@ async function answerAttempt(
       refusal: "vehicle_ambiguous",
     };
   }
-  const reply = await storedProblem(
-    trx,
-    run,
-    "SLOT_UNAVAILABLE",
-    "No bay and technician are free for that start",
-    { reason: attempt.reason, ...(alternatives === undefined ? {} : { alternatives }) },
-  );
+  const reply = await storedProblem(trx, run, "SLOT_UNAVAILABLE", refusalDetails[attempt.reason], {
+    reason: attempt.reason,
+    ...(alternatives === undefined ? {} : { alternatives }),
+  });
   return {
     reply,
     replayed: false,
@@ -565,7 +583,7 @@ async function decide(trx: Trx, run: Run): Promise<Answer> {
     serviceTypeId: request.serviceTypeId,
     date: Temporal.PlainDateTime.from(request.localStart).toPlainDate(),
   });
-  if (day === null) return answerRule(trx, run, "NOT_FOUND");
+  if (day === null) return answerRule(trx, run, { code: "NOT_FOUND" });
 
   const email = request.contact.email === undefined ? null : normaliseEmail(request.contact.email);
   const phone =
@@ -579,7 +597,7 @@ async function decide(trx: Trx, run: Run): Promise<Answer> {
   }));
 
   const resolved = resolveLocalStart(request.localStart, day.dealership.timeZone);
-  if (!resolved.ok) return answerRule(trx, run, resolved.code);
+  if (!resolved.ok) return answerRule(trx, run, { code: resolved.code });
   const slot: Slot = {
     day,
     start: resolved.start,

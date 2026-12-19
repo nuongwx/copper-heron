@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CreateAppointmentRequest } from "../src/appointments.js";
-import { LocalDate, LocalDateTime } from "../src/reference.js";
+import { LocalDate, LocalDateTime, LocalTime } from "../src/reference.js";
 import { isValidVin } from "../src/vin.js";
 import {
   type CheckDigitComputation,
@@ -24,6 +24,10 @@ function bookingRequest(overrides: Record<string, unknown> = {}) {
 
 function withIdentifier(identifier: Identifier) {
   return bookingRequest({ vehicle: { identifiers: [identifier] } });
+}
+
+function messagesOf(schema: typeof LocalDate, value: string) {
+  return schema.safeParse(value).error?.issues.map((issue) => issue.message) ?? [];
 }
 
 function issuePaths(input: unknown) {
@@ -77,6 +81,85 @@ describe("booking contract", () => {
     expect(LocalDate.safeParse("2000-02-29").success).toBe(true);
     expect(LocalDateTime.safeParse("2027-12-31T23:59").success).toBe(true);
     expect(LocalDateTime.safeParse("2027-01-01T00:00").success).toBe(true);
+  });
+
+  it("a date in the wrong shape says which format to use", () => {
+    for (const value of ["2027-2-3", "27-02-03", "2027/02/03", "", "2027-02-03T09:00"]) {
+      expect(messagesOf(LocalDate, value)).toEqual(["Use the format YYYY-MM-DD."]);
+    }
+  });
+
+  it("a date with a year outside 2000–2099 says which years are allowed", () => {
+    for (const value of ["1999-12-31", "2100-01-01", "0000-01-01", "9999-02-30"]) {
+      expect(messagesOf(LocalDate, value)).toEqual(["Use a year from 2000 to 2099."]);
+    }
+  });
+
+  it("an impossible date says the date does not exist", () => {
+    for (const value of [
+      "2027-02-30",
+      "2027-13-01",
+      "2026-02-29",
+      "2027-04-31",
+      "2027-00-10",
+      "2027-01-00",
+    ]) {
+      expect(messagesOf(LocalDate, value)).toEqual(["This date does not exist."]);
+    }
+  });
+
+  it("a time in the wrong shape says which format to use", () => {
+    for (const value of ["9:30", "09:30:00", "0930", "", "9.30am"]) {
+      expect(messagesOf(LocalTime, value)).toEqual(["Use the 24-hour format HH:mm."]);
+    }
+  });
+
+  it("an impossible time says the time does not exist", () => {
+    for (const value of ["25:00", "24:00", "09:60", "99:99"]) {
+      expect(messagesOf(LocalTime, value)).toEqual(["This time does not exist."]);
+    }
+  });
+
+  it("a date-time in the wrong shape says which format to use", () => {
+    for (const value of ["2027-01-14 09:30", "2027-01-14T09:30:00", "2027-01-14", "09:30", ""]) {
+      expect(messagesOf(LocalDateTime, value)).toEqual(["Use the format YYYY-MM-DDTHH:mm."]);
+    }
+  });
+
+  it("a date-time with a year outside 2000–2099 says which years are allowed", () => {
+    for (const value of ["1999-12-31T09:00", "2100-01-01T09:00", "2100-02-30T25:00"]) {
+      expect(messagesOf(LocalDateTime, value)).toEqual(["Use a year from 2000 to 2099."]);
+    }
+  });
+
+  it("a date-time with an impossible date or time says which part does not exist", () => {
+    for (const value of [
+      "2027-02-30T09:00",
+      "2027-13-01T09:00",
+      "2026-02-29T09:00",
+      "2027-02-30T25:00",
+    ]) {
+      expect(messagesOf(LocalDateTime, value)).toEqual(["This date does not exist."]);
+    }
+    for (const value of ["2027-01-14T25:00", "2027-01-14T09:60", "2027-01-14T24:00"]) {
+      expect(messagesOf(LocalDateTime, value)).toEqual(["This time does not exist."]);
+    }
+  });
+
+  it("valid local values carry no message", () => {
+    expect(messagesOf(LocalDate, "2028-02-29")).toEqual([]);
+    expect(messagesOf(LocalTime, "23:59")).toEqual([]);
+    expect(messagesOf(LocalDateTime, "2099-12-31T00:00")).toEqual([]);
+  });
+
+  it("messages never repeat the value", () => {
+    for (const value of ["2027-02-30", "1999-12-31", "2027/02/30"]) {
+      for (const message of messagesOf(LocalDate, value)) expect(message).not.toContain(value);
+    }
+    for (const value of ["2027-02-30T25:00", "2027-01-14T25:00", "2100-01-01T09:00"]) {
+      for (const message of messagesOf(LocalDateTime, value)) expect(message).not.toContain(value);
+    }
+    for (const message of messagesOf(LocalTime, "25:00")) expect(message).not.toContain("25:00");
   });
 
   it("identifier with no letter or digit rejected", () => {

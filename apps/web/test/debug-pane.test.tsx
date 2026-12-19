@@ -133,6 +133,9 @@ test("inspector shows the error body and clears", async () => {
   fireEvent.click(postRow.getByText("Error body"));
   const json = postRow.getByText(/"code": "OFF_GRID"/);
   expect(JSON.parse(json.textContent)).toMatchObject({ code: "OFF_GRID", status: 422 });
+  const scrollable = postRow.getByRole("group", { name: "Error body of POST /api/appointments" });
+  expect(scrollable).toBe(json);
+  expect(scrollable.tabIndex).toBe(0);
 
   fireEvent.click(within(debugPane()).getByRole("button", { name: "Clear" }));
   expect(inspectorRows()).toHaveLength(0);
@@ -203,6 +206,7 @@ test("race panel shows capacity, counts, pass mark and refused alternatives", as
     "listitem",
   );
   expect(refused).toHaveLength(9);
+  expect(result.getByRole("list", { name: "Refused requests" }).tabIndex).toBe(0);
   expect(refused.filter((row) => row.textContent.includes("no alternatives"))).toHaveLength(1);
   expect(refused.filter((row) => row.textContent.includes("10:00"))).toHaveLength(8);
 });

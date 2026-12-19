@@ -32,11 +32,28 @@ export function isLocalDate(value: string): boolean {
   return LocalDate.safeParse(value).success;
 }
 
-export function dealershipsQuery() {
+const DEALERSHIPS = "dealerships";
+const DEALERSHIP_SCOPED: ReadonlySet<unknown> = new Set([
+  "service-types",
+  "availability",
+  "day-board",
+]);
+
+export function dealershipsQuery(staffId: string) {
   return queryOptions({
-    queryKey: ["dealerships"],
-    queryFn: () => load({ method: "GET", path: "/api/dealerships", schema: Dealerships }),
+    queryKey: [DEALERSHIPS, staffId],
+    queryFn: () => load({ method: "GET", path: "/api/dealerships", schema: Dealerships, staffId }),
+    staleTime: Infinity,
   });
+}
+
+export function isDealershipList(queryKey: readonly unknown[]): boolean {
+  return queryKey[0] === DEALERSHIPS;
+}
+
+export function dealershipOfQuery(queryKey: readonly unknown[]): string | null {
+  const scoped = queryKey[1];
+  return DEALERSHIP_SCOPED.has(queryKey[0]) && typeof scoped === "string" ? scoped : null;
 }
 
 export function serviceTypesQuery(dealershipId: string) {

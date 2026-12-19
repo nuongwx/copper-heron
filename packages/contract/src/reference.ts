@@ -15,55 +15,66 @@ function daysInMonth(year: number, month: number): number {
   return thirtyDayMonths.has(month) ? 30 : 31;
 }
 
-function isCalendarDate(year: number, month: number, day: number): boolean {
-  return (
-    year >= 2000 &&
-    year <= 2099 &&
-    month >= 1 &&
-    month <= 12 &&
-    day >= 1 &&
-    day <= daysInMonth(year, month)
-  );
+const messages = {
+  dateFormat: "Use the format YYYY-MM-DD.",
+  timeFormat: "Use the 24-hour format HH:mm.",
+  dateTimeFormat: "Use the format YYYY-MM-DDTHH:mm.",
+  yearOutOfRange: "Use a year from 2000 to 2099.",
+  noSuchDate: "This date does not exist.",
+  noSuchTime: "This time does not exist.",
+} as const;
+
+type Problem = string | null;
+
+function calendarDateProblem(year: number, month: number, day: number): Problem {
+  if (year < 2000 || year > 2099) return messages.yearOutOfRange;
+  if (month < 1 || month > 12) return messages.noSuchDate;
+  if (day < 1 || day > daysInMonth(year, month)) return messages.noSuchDate;
+  return null;
 }
 
-function isClockTime(hour: number, minute: number): boolean {
-  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+function clockTimeProblem(hour: number, minute: number): Problem {
+  if (hour > 23 || minute > 59) return messages.noSuchTime;
+  return null;
 }
 
 function fields(pattern: RegExp, value: string): number[] | undefined {
   return pattern.exec(value)?.slice(1).map(Number);
 }
 
-function isLocalDate(value: string): boolean {
+function localDateProblem(value: string): Problem {
   const parts = fields(localDatePattern, value);
-  if (parts === undefined) return false;
+  if (parts === undefined) return messages.dateFormat;
   const [year, month, day] = parts;
-  return isCalendarDate(year, month, day);
+  return calendarDateProblem(year, month, day);
 }
 
-function isLocalTime(value: string): boolean {
+function localTimeProblem(value: string): Problem {
   const parts = fields(localTimePattern, value);
-  if (parts === undefined) return false;
+  if (parts === undefined) return messages.timeFormat;
   const [hour, minute] = parts;
-  return isClockTime(hour, minute);
+  return clockTimeProblem(hour, minute);
 }
 
-function isLocalDateTime(value: string): boolean {
+function localDateTimeProblem(value: string): Problem {
   const parts = fields(localDateTimePattern, value);
-  if (parts === undefined) return false;
+  if (parts === undefined) return messages.dateTimeFormat;
   const [year, month, day, hour, minute] = parts;
-  return isCalendarDate(year, month, day) && isClockTime(hour, minute);
+  return calendarDateProblem(year, month, day) ?? clockTimeProblem(hour, minute);
 }
 
-export const LocalDate = z
-  .string()
-  .refine(isLocalDate, "Expected a calendar date YYYY-MM-DD in 2000–2099");
+function checkedBy(problemOf: (value: string) => Problem) {
+  return z.string().superRefine((value, ctx) => {
+    const problem = problemOf(value);
+    if (problem !== null) ctx.addIssue(problem);
+  });
+}
 
-export const LocalTime = z.string().refine(isLocalTime, "Expected a clock time HH:mm");
+export const LocalDate = checkedBy(localDateProblem);
 
-export const LocalDateTime = z
-  .string()
-  .refine(isLocalDateTime, "Expected a local date-time YYYY-MM-DDTHH:mm in 2000–2099");
+export const LocalTime = checkedBy(localTimeProblem);
+
+export const LocalDateTime = checkedBy(localDateTimeProblem);
 
 export const Instant = z.iso.datetime();
 

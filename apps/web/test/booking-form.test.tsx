@@ -483,7 +483,7 @@ test("date and start time are typed as YYYY-MM-DD and 24-hour HH:mm", async () =
   expect(inputByLabel("Start time").placeholder).toBe("HH:mm");
 });
 
-test.each(["12/21/2027", "2027-02-30", "2027-7-14", "2027-07-14T09:30", ""])(
+test.each(["12/21/2027", "2027-7-14", "2027-07-14T09:30", ""])(
   "an invalid date %j shows an inline error and sends nothing",
   async (typed) => {
     server.use(answerInOrder([]));
@@ -501,7 +501,7 @@ test.each(["12/21/2027", "2027-02-30", "2027-7-14", "2027-07-14T09:30", ""])(
   },
 );
 
-test.each(["9:30 AM", "09:30 PM", "25:00", "09:30:00", "9:30", "0930", ""])(
+test.each(["9:30 AM", "09:30 PM", "09:30:00", "0930", ""])(
   "an invalid start time %j shows an inline error and sends nothing",
   async (typed) => {
     server.use(answerInOrder([]));
@@ -518,6 +518,41 @@ test.each(["9:30 AM", "09:30 PM", "25:00", "09:30:00", "9:30", "0930", ""])(
     expect(api.bookings).toHaveLength(0);
   },
 );
+
+test.each([
+  ["2027-02-30", "This date does not exist."],
+  ["2027/01/05", "Use the format YYYY-MM-DD."],
+  ["1999-12-31", "Use a year from 2000 to 2099."],
+])("a date %j shows the contract message %j and sends nothing", async (typed, message) => {
+  server.use(answerInOrder([]));
+  renderApp();
+  await fillValidBooking();
+  fireEvent.change(screen.getByLabelText("Date"), { target: { value: typed } });
+
+  submitBooking();
+
+  expect((await bookingAnnouncement()).textContent).toContain("Check the marked fields.");
+  expectInlineError(inputByLabel("Date"), message);
+  await delay(20);
+  expect(api.bookings).toHaveLength(0);
+});
+
+test.each([
+  ["25:00", "This time does not exist."],
+  ["9:30", "Use the 24-hour format HH:mm."],
+])("a start time %j shows the contract message %j and sends nothing", async (typed, message) => {
+  server.use(answerInOrder([]));
+  renderApp();
+  await fillValidBooking();
+  fireEvent.change(screen.getByLabelText("Start time"), { target: { value: typed } });
+
+  submitBooking();
+
+  expect((await bookingAnnouncement()).textContent).toContain("Check the marked fields.");
+  expectInlineError(inputByLabel("Start time"), message);
+  await delay(20);
+  expect(api.bookings).toHaveLength(0);
+});
 
 test("leaving a date or time field with an invalid entry marks it until it is corrected", async () => {
   renderApp();
@@ -863,9 +898,11 @@ test("a hint names who a kept key will be retried as once the picker differs", a
   );
 
   fireEvent.change(staffPicker(), { target: { value: RILEY.id } });
-  expect(screen.queryByText(hint)).toBeNull();
+  await waitFor(() => {
+    expect(screen.queryByText(hint)).toBeNull();
+  });
   fireEvent.change(staffPicker(), { target: { value: SAM.id } });
-  expect(screen.getByText(hint)).toBeTruthy();
+  expect(await screen.findByText(hint)).toBeTruthy();
 
   fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "020 7946 0000" } });
   expect(screen.queryByText(hint)).toBeNull();

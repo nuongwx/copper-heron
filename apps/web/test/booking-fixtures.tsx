@@ -21,6 +21,14 @@ export const HILLTOP: Dealership = {
   slotMinutes: 15,
 };
 
+export const DISTRICT_7: Dealership = {
+  id: "20000000-0000-4000-8000-000000000003",
+  name: "District 7",
+  timeZone: "Asia/Ho_Chi_Minh",
+  countryCode: "VN",
+  slotMinutes: 15,
+};
+
 export const OIL: ServiceType = {
   id: "50000000-0000-4000-8000-000000000001",
   code: "OIL",

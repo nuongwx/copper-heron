@@ -220,7 +220,7 @@ function RaceSummary({ capacity, target, result }: RaceSummaryProps) {
       {result.refusals.length > 0 && (
         <>
           <h4 id={refusedHeadingId}>Refused requests</h4>
-          <ul className="race-refusals" aria-labelledby={refusedHeadingId}>
+          <ul className="race-refusals" aria-labelledby={refusedHeadingId} tabIndex={0}>
             {result.refusals.map((refusal, index) => (
               <li key={`${String(index)}-${refusal.requestId}`}>
                 <code>{refusal.requestId}</code> {refusal.reason}:{" "}
