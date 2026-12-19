@@ -32,6 +32,7 @@ const NOW = "2027-01-13T07:00:00Z";
 const WEDNESDAY = "2027-01-13";
 const THURSDAY = "2027-01-14";
 const HILLTOP_CLOSED_FRIDAY = "2027-01-15";
+const SATURDAY = "2027-01-16";
 const SUNDAY = "2027-01-17";
 const LONDON_GAP = "2027-03-28T01:30";
 
@@ -59,6 +60,7 @@ const contactValues = [contact.name, contact.email, "jordan.quill@example.test",
 interface Problem {
   code: string;
   status: number;
+  detail: string;
   requestId: string;
   reason?: string;
   alternatives?: unknown;
@@ -553,6 +555,24 @@ describe("POST /api/appointments", () => {
     expect(res.json<Problem>().code).toBe("VALIDATION_FAILED");
   });
 
+  it("an impossible localStart is 400 naming the field and never the value", async () => {
+    const cases = [
+      { localStart: "2027-02-30T09:00", message: "This date does not exist." },
+      { localStart: `${WEDNESDAY}T25:00`, message: "This time does not exist." },
+      { localStart: "2100-01-01T09:00", message: "Use a year from 2000 to 2099." },
+      { localStart: `${WEDNESDAY} 09:00`, message: "Use the format YYYY-MM-DDTHH:mm." },
+    ];
+    for (const { localStart, message } of cases) {
+      const res = await post(request({ localStart }));
+      expect(res.statusCode).toBe(400);
+      expect(res.json<Problem>()).toMatchObject({
+        code: "VALIDATION_FAILED",
+        errors: [{ path: "localStart", message }],
+      });
+      expect(res.body).not.toContain(localStart);
+    }
+  });
+
   it("closed Sunday is 422 OUTSIDE_HOURS", async () => {
     const res = await post(request({ localStart: `${SUNDAY}T10:00` }));
     expect(res.statusCode).toBe(422);
@@ -887,6 +907,127 @@ describe("candidate inserts", () => {
     } finally {
       if (!finished) await finish(blocker, "rollback");
     }
+  });
+});
+
+describe("refusal details", () => {
+  it("no_bay says no bay is free", async () => {
+    const alignment = { serviceTypeId: ids.serviceTypes.alignment };
+    expect((await post(request(alignment))).statusCode).toBe(201);
+    const res = await post(request(alignment));
+    expect(res.statusCode).toBe(409);
+    expect(res.json<Problem>()).toMatchObject({
+      code: "SLOT_UNAVAILABLE",
+      reason: "no_bay",
+      detail: "No suitable bay is free at this time.",
+    });
+  });
+
+  it("no_technician says no qualified technician is free", async () => {
+    await t.owner.db
+      .insertInto("blocked_time")
+      .values({
+        dealership_id: RIVERSIDE_ID,
+        kind: "technician_absence",
+        technician_id: ids.technicians.ben,
+        starts_at: `${SATURDAY}T09:00:00Z`,
+        ends_at: `${SATURDAY}T10:00:00Z`,
+      })
+      .execute();
+    const res = await post(request({ localStart: `${SATURDAY}T09:00` }));
+    expect(res.statusCode).toBe(409);
+    expect(res.json<Problem>()).toMatchObject({
+      code: "SLOT_UNAVAILABLE",
+      reason: "no_technician",
+      detail: "No qualified technician is free at this time.",
+    });
+  });
+
+  it("vehicle_busy says the vehicle already has an overlapping appointment", async () => {
+    const vin = newVin();
+    expect((await post(request({}, [vin]))).statusCode).toBe(201);
+    const res = await post(
+      request({ dealershipId: HILLTOP_ID, localStart: `${WEDNESDAY}T10:30` }, [vin]),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.json<Problem>()).toMatchObject({
+      code: "SLOT_UNAVAILABLE",
+      reason: "vehicle_busy",
+      detail: "This vehicle already has an appointment that overlaps this time.",
+    });
+  });
+
+  it("taken says another booking took the free bay and technician", async () => {
+    const patientApp = await makeApp(PATIENT);
+    const blocker = await holdUncommittedAppointment({
+      dealershipId: RIVERSIDE_ID,
+      serviceTypeId: ids.serviceTypes.alignment,
+      bayId: ids.bays.riversideAlignment1,
+      technicianId: ids.technicians.ana,
+      startsAt: `${WEDNESDAY}T10:00:00Z`,
+      endsAt: `${WEDNESDAY}T11:00:00Z`,
+    });
+    let finished = false;
+    try {
+      const pending = post(
+        request({ serviceTypeId: ids.serviceTypes.alignment }),
+        randomUUID(),
+        RILEY_ID,
+        patientApp,
+      );
+      const waits = await waitingLockTypes();
+      expect(waits).toContain("transactionid");
+      await finish(blocker, "commit");
+      finished = true;
+      const res = await pending;
+      expect(res.statusCode).toBe(409);
+      expect(res.json<Problem>()).toMatchObject({
+        code: "SLOT_UNAVAILABLE",
+        reason: "taken",
+        detail: "Another booking took the last free bay and technician for this time.",
+      });
+    } finally {
+      if (!finished) await finish(blocker, "rollback");
+    }
+  });
+
+  it("an ambiguous vehicle says the identifiers match more than one vehicle", async () => {
+    const vinA = newVin();
+    const vinB = newVin();
+    expect((await post(request({}, [vinA]))).statusCode).toBe(201);
+    expect((await post(request({ localStart: `${WEDNESDAY}T14:00` }, [vinB]))).statusCode).toBe(
+      201,
+    );
+    const res = await post(request({ localStart: `${WEDNESDAY}T15:00` }, [vinA, vinB]));
+    expect(res.statusCode).toBe(409);
+    expect(res.json<Problem>()).toMatchObject({
+      code: "VEHICLE_AMBIGUOUS",
+      detail: "The vehicle identifiers match more than one vehicle",
+    });
+  });
+
+  it("a refusal stored with older wording replays byte for byte", async () => {
+    const alignment = { serviceTypeId: ids.serviceTypes.alignment };
+    expect((await post(request(alignment))).statusCode).toBe(201);
+    const key = randomUUID();
+    const body = request(alignment);
+    expect((await post(body, key)).statusCode).toBe(409);
+    const olderWording = "No bay and technician are free for that start";
+    const stored = await keyRow(key);
+    const olderBody = (stored?.body ?? "").replace(
+      "No suitable bay is free at this time.",
+      olderWording,
+    );
+    expect(olderBody).toContain(olderWording);
+    await t.owner.db
+      .updateTable("idempotency_key")
+      .set({ response_body: olderBody })
+      .where("key", "=", key)
+      .execute();
+    const replay = await post(body, key);
+    expect(replay.statusCode).toBe(409);
+    expect(replay.headers["idempotency-replayed"]).toBe("true");
+    expect(replay.json<Problem>().detail).toBe(olderWording);
   });
 });
 

@@ -24,14 +24,14 @@ import { normaliseEmail, normaliseIdentifier, normalisePhone } from "../people/n
 import { metrics, type BookingOutcome, type RefusalMetricReason } from "../telemetry/metrics.js";
 import { withSpan } from "../telemetry/spans.js";
 import type { Clock } from "../time/clock.js";
-import { resolveLocalStart } from "../time/local-time.js";
+import { resolveLocalStart, type LocalStartResult } from "../time/local-time.js";
 import { ALTERNATIVES_RESERVE_MS, findAlternatives, type Alternative } from "./alternatives.js";
 import { findAppointmentRow, toAppointment } from "./appointment-view.js";
 import { candidates, freePairs, type FreeResources } from "./day-model.js";
 import { liveBookingsOfVehicle, loadDayResources, type DayContext } from "./day-repo.js";
 import { Deadline } from "./deadline.js";
 import { identityLockKeys, takeDealershipLock, takeIdentityLocks, waitForLock } from "./locks.js";
-import { classifyRefusal } from "./refusal.js";
+import { classifyRefusal, refusalDetails } from "./refusal.js";
 import { requestHash } from "./request-hash.js";
 import { checkBookingTime, staffWindow, type TimeRuleViolation } from "./time-rules.js";
 
@@ -91,11 +91,13 @@ interface Slot {
   identifiers: NormalisedIdentifier[];
 }
 
+type RuleCode = TimeRuleViolation | Extract<LocalStartResult, { ok: false }>["code"] | "NOT_FOUND";
+
 type Attempt =
   | { kind: "created"; appointmentId: string }
   | { kind: "refused"; reason: RefusalReason; vehicleId: string | null }
   | { kind: "ambiguous" }
-  | { kind: "rule"; code: BookProblemCode };
+  | { kind: "rule"; code: RuleCode };
 
 interface Pair {
   bayId: string;
@@ -115,7 +117,7 @@ const STAFF_MIN_LEAD_MINUTES = 0;
 
 const PROBLEM_STATUSES: readonly BookProblemStatus[] = [400, 404, 409, 422, 503];
 
-const ruleDetails: Partial<Record<BookProblemCode, string>> = {
+const ruleDetails: Record<RuleCode, string> = {
   DST_GAP: "The local start does not exist in the dealership's time zone",
   DST_OVERLAP: "The local start happens twice in the dealership's time zone",
   OUTSIDE_WINDOW: "The start is outside the booking window",
@@ -188,8 +190,8 @@ async function storedProblem(
   return { status, body: Problem.parse(await storeAnswer(trx, run, status, problem)) };
 }
 
-async function answerRule(trx: Trx, run: Run, code: BookProblemCode): Promise<Answer> {
-  const reply = await storedProblem(trx, run, code, ruleDetails[code] ?? "Request refused");
+async function answerRule(trx: Trx, run: Run, code: RuleCode): Promise<Answer> {
+  const reply = await storedProblem(trx, run, code, ruleDetails[code]);
   return { reply, replayed: false, commit: true, outcome: outcomeOf(code) };
 }
 
@@ -480,13 +482,10 @@ async function answerAttempt(
       refusal: "vehicle_ambiguous",
     };
   }
-  const reply = await storedProblem(
-    trx,
-    run,
-    "SLOT_UNAVAILABLE",
-    "No bay and technician are free for that start",
-    { reason: attempt.reason, ...(alternatives === undefined ? {} : { alternatives }) },
-  );
+  const reply = await storedProblem(trx, run, "SLOT_UNAVAILABLE", refusalDetails[attempt.reason], {
+    reason: attempt.reason,
+    ...(alternatives === undefined ? {} : { alternatives }),
+  });
   return {
     reply,
     replayed: false,
