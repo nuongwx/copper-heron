@@ -6,8 +6,9 @@ export function normaliseEmail(s: string): string {
 
 export function normalisePhone(s: string, country: string): string | null {
   const countryCode = country.toUpperCase();
-  if (!isSupportedCountry(countryCode)) throw new RangeError("Unsupported country code");
-  const parsed = parsePhoneNumberFromString(s, countryCode);
+  const parsed = isSupportedCountry(countryCode)
+    ? parsePhoneNumberFromString(s, countryCode)
+    : parsePhoneNumberFromString(s);
   if (parsed?.isValid() !== true) return null;
   return parsed.number;
 }

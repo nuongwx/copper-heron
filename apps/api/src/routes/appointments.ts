@@ -16,7 +16,7 @@ import { book, type BookDeps } from "../booking/book.js";
 import { cancel } from "../booking/cancel.js";
 import { loadDayBoard } from "../booking/day-board.js";
 import { problem } from "../http/problem.js";
-import { lookupProblems } from "./problem-responses.js";
+import { bodyProblems, lookupProblems, problemResponse } from "./problem-responses.js";
 import { requireDealershipAccess } from "./reference.js";
 
 const BookingHeaders = z.looseObject({ "idempotency-key": IdempotencyKeyHeader });
@@ -33,12 +33,10 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
         body: CreateAppointmentRequest,
         response: {
           201: Appointment,
-          400: Problem,
-          401: Problem,
-          404: Problem,
-          409: z.union([SlotUnavailableProblem, Problem]),
-          422: Problem,
-          503: Problem,
+          ...lookupProblems,
+          ...bodyProblems,
+          409: problemResponse(z.union([SlotUnavailableProblem, Problem])),
+          422: problemResponse(Problem),
         },
       },
     },
@@ -70,11 +68,9 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
         body: CancelRequest,
         response: {
           200: Appointment,
-          400: Problem,
-          401: Problem,
-          404: Problem,
-          409: Problem,
-          503: Problem,
+          ...lookupProblems,
+          ...bodyProblems,
+          409: problemResponse(Problem),
         },
       },
     },

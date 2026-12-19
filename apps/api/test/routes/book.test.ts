@@ -363,6 +363,43 @@ describe("POST /api/appointments", () => {
     expect(good.statusCode).toBe(201);
   });
 
+  it("an international phone books at a dealership whose country libphonenumber does not know", async () => {
+    await t.owner.db
+      .updateTable("dealership")
+      .set({ country_code: "AQ" })
+      .where("id", "=", RIVERSIDE_ID)
+      .execute();
+    const res = await post(
+      request({ contact: { name: "Jordan Quill", phone: "+64 21 123 4567" } }),
+    );
+    expect(res.statusCode).toBe(201);
+    expect(res.json<AppointmentBody>().contact.phone).toBe("+64 21 123 4567");
+    const customers = await t.owner.db
+      .selectFrom("customer_contact")
+      .select("phone_normalised")
+      .where("phone_normalised", "=", "+64211234567")
+      .execute();
+    expect(customers).toHaveLength(1);
+  });
+
+  it("a national phone at a dealership whose country libphonenumber does not know is 400 on contact.phone", async () => {
+    await t.owner.db
+      .updateTable("dealership")
+      .set({ country_code: "AQ" })
+      .where("id", "=", RIVERSIDE_ID)
+      .execute();
+    const key = randomUUID();
+    const res = await post(
+      request({ contact: { name: "Jordan Quill", phone: "021 123 4567" } }),
+      key,
+    );
+    expect(res.statusCode).toBe(400);
+    const problem = res.json<Problem>();
+    expect(problem.code).toBe("VALIDATION_FAILED");
+    expect(problem.errors?.map((e) => e.path)).toEqual(["contact.phone"]);
+    expect(await keyRow(key)).toBeUndefined();
+  });
+
   it("replay after access removed is 404", async () => {
     const key = randomUUID();
     const body = request();

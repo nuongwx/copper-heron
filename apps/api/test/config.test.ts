@@ -8,10 +8,25 @@ const base = {
 };
 
 describe("loadConfig", () => {
-  it("stand-in auth refused in production", () => {
-    expect(() =>
-      loadConfig({ ...base, NODE_ENV: "production", DEV_STAND_IN_AUTH: "true" }),
-    ).toThrow(ConfigError);
+  it.each(["production", "staging", "prod", ""])(
+    "stand-in auth refused when NODE_ENV is %j",
+    (nodeEnv) => {
+      expect(() => loadConfig({ ...base, NODE_ENV: nodeEnv, DEV_STAND_IN_AUTH: "true" })).toThrow(
+        ConfigError,
+      );
+    },
+  );
+
+  it.each(["development", "test"])("stand-in auth allowed when NODE_ENV is %j", (nodeEnv) => {
+    expect(
+      loadConfig({ ...base, NODE_ENV: nodeEnv, DEV_STAND_IN_AUTH: "true" }).devStandInAuth,
+    ).toBe(true);
+  });
+
+  it("stand-in auth allowed when NODE_ENV is unset because it defaults to development", () => {
+    const config = loadConfig({ ...base, NODE_ENV: undefined, DEV_STAND_IN_AUTH: "true" });
+    expect(config.nodeEnv).toBe("development");
+    expect(config.devStandInAuth).toBe(true);
   });
 
   it("applies defaults", () => {
