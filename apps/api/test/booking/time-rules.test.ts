@@ -56,32 +56,40 @@ describe("checkBookingTime", () => {
   });
 
   it("staff cannot book the past minute", () => {
-    expect(checkBookingTime(input("2027-01-13T10:06"))).toBe("OUTSIDE_WINDOW");
+    expect(checkBookingTime(input("2027-01-13T10:06"))).toEqual({ code: "OUTSIDE_WINDOW" });
   });
 
   it("online needs two hours lead", () => {
-    expect(checkBookingTime(input("2027-01-13T12:00", { channel: "online" }))).toBe(
-      "OUTSIDE_WINDOW",
-    );
+    expect(checkBookingTime(input("2027-01-13T12:00", { channel: "online" }))).toEqual({
+      code: "OUTSIDE_WINDOW",
+    });
     expect(checkBookingTime(input("2027-01-13T12:15", { channel: "online" }))).toBeNull();
   });
 
   it("online must be on the grid", () => {
-    expect(checkBookingTime(input("2027-01-14T09:10", { channel: "online" }))).toBe("OFF_GRID");
+    expect(checkBookingTime(input("2027-01-14T09:10", { channel: "online" }))).toEqual({
+      code: "OFF_GRID",
+    });
   });
 
   it("horizon is sixty local days", () => {
     expect(checkBookingTime(input("2027-03-14T09:00"))).toBeNull();
-    expect(checkBookingTime(input("2027-03-15T09:00"))).toBe("OUTSIDE_WINDOW");
+    expect(checkBookingTime(input("2027-03-15T09:00"))).toEqual({ code: "OUTSIDE_WINDOW" });
   });
 
   it("job must end by closing", () => {
     expect(checkBookingTime(input("2027-01-14T17:00"))).toBeNull();
-    expect(checkBookingTime(input("2027-01-14T17:15"))).toBe("OUTSIDE_HOURS");
+    expect(checkBookingTime(input("2027-01-14T17:15"))).toEqual({
+      code: "OUTSIDE_HOURS",
+      cause: "opening_hours",
+    });
   });
 
   it("closed weekday refused", () => {
-    expect(checkBookingTime(input("2027-01-14T09:00", { hours: null }))).toBe("OUTSIDE_HOURS");
+    expect(checkBookingTime(input("2027-01-14T09:00", { hours: null }))).toEqual({
+      code: "OUTSIDE_HOURS",
+      cause: "closed_day",
+    });
   });
 
   it("closure overlap refused", () => {
@@ -91,6 +99,29 @@ describe("checkBookingTime", () => {
         to: Temporal.Instant.from("2027-01-14T14:00:00Z"),
       },
     ];
-    expect(checkBookingTime(input("2027-01-14T12:30", { closures }))).toBe("OUTSIDE_HOURS");
+    expect(checkBookingTime(input("2027-01-14T12:30", { closures }))).toEqual({
+      code: "OUTSIDE_HOURS",
+      cause: "closure",
+    });
+  });
+
+  it("start before opening is an opening-hours refusal", () => {
+    expect(checkBookingTime(input("2027-01-14T07:45"))).toEqual({
+      code: "OUTSIDE_HOURS",
+      cause: "opening_hours",
+    });
+  });
+
+  it("a closure outside opening hours is still reported as the closure", () => {
+    const closures = [
+      {
+        from: Temporal.Instant.from("2027-01-14T00:00:00Z"),
+        to: Temporal.Instant.from("2027-01-15T00:00:00Z"),
+      },
+    ];
+    expect(checkBookingTime(input("2027-01-14T07:00", { closures }))).toEqual({
+      code: "OUTSIDE_HOURS",
+      cause: "closure",
+    });
   });
 });

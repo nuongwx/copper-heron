@@ -310,5 +310,9 @@ describe("availability", () => {
     );
     expect(res.statusCode).toBe(400);
     expect(res.json<{ code: string }>().code).toBe("VALIDATION_FAILED");
+    expect(res.json<{ errors: unknown }>().errors).toEqual([
+      { path: "date", message: "This date does not exist." },
+    ]);
+    expect(res.body).not.toContain("2027-02-30");
   });
 });

@@ -12,6 +12,11 @@ export interface TimeRuleInput {
 
 export type TimeRuleViolation = "OFF_GRID" | "OUTSIDE_HOURS" | "OUTSIDE_WINDOW";
 
+export type OutsideHoursCause = "closed_day" | "closure" | "opening_hours";
+
+export type TimeRuleRefusal =
+  { code: "OFF_GRID" | "OUTSIDE_WINDOW" } | { code: "OUTSIDE_HOURS"; cause: OutsideHoursCause };
+
 export interface BookingWindow {
   earliest: Temporal.Instant;
   lastDate: Temporal.PlainDate;
@@ -49,24 +54,33 @@ function onGrid(input: TimeRuleInput): boolean {
   );
 }
 
-function insideHours(input: TimeRuleInput): boolean {
-  if (input.hours === null) return false;
+function outsideHoursCause(input: TimeRuleInput): OutsideHoursCause | null {
+  if (input.hours === null) return "closed_day";
   const end = input.start.add({ minutes: input.durationMinutes });
-  if (Temporal.PlainDate.compare(end.toPlainDate(), input.start.toPlainDate()) !== 0) return false;
-  if (Temporal.PlainTime.compare(input.start.toPlainTime(), input.hours.opens) < 0) return false;
-  if (Temporal.PlainTime.compare(end.toPlainTime(), input.hours.closes) > 0) return false;
   const startInstant = input.start.toInstant();
   const endInstant = end.toInstant();
-  return !input.closures.some(
+  const overlapsClosure = input.closures.some(
     (closure) =>
       Temporal.Instant.compare(startInstant, closure.to) < 0 &&
       Temporal.Instant.compare(endInstant, closure.from) > 0,
   );
+  if (overlapsClosure) return "closure";
+  if (Temporal.PlainDate.compare(end.toPlainDate(), input.start.toPlainDate()) !== 0) {
+    return "opening_hours";
+  }
+  if (Temporal.PlainTime.compare(input.start.toPlainTime(), input.hours.opens) < 0) {
+    return "opening_hours";
+  }
+  if (Temporal.PlainTime.compare(end.toPlainTime(), input.hours.closes) > 0) {
+    return "opening_hours";
+  }
+  return null;
 }
 
-export function checkBookingTime(input: TimeRuleInput): TimeRuleViolation | null {
-  if (!insideWindow(input)) return "OUTSIDE_WINDOW";
-  if (input.channel === "online" && !onGrid(input)) return "OFF_GRID";
-  if (!insideHours(input)) return "OUTSIDE_HOURS";
+export function checkBookingTime(input: TimeRuleInput): TimeRuleRefusal | null {
+  if (!insideWindow(input)) return { code: "OUTSIDE_WINDOW" };
+  if (input.channel === "online" && !onGrid(input)) return { code: "OFF_GRID" };
+  const cause = outsideHoursCause(input);
+  if (cause !== null) return { code: "OUTSIDE_HOURS", cause };
   return null;
 }

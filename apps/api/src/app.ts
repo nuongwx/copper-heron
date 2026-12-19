@@ -1,7 +1,11 @@
 import fastifyStatic from "@fastify/static";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyPluginCallback,
+  type onRequestHookHandler,
+} from "fastify";
 import {
   jsonSchemaTransform,
   serializerCompiler,
@@ -38,6 +42,11 @@ export interface AppDeps {
 
 const BODY_LIMIT_BYTES = 16 * 1024;
 
+const exposeRequestId: onRequestHookHandler = (request, reply, done) => {
+  reply.header("x-request-id", request.id);
+  done();
+};
+
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { config } = deps;
   const app = Fastify({
@@ -61,10 +70,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  app.addHook("onRequest", (request, reply, done) => {
-    reply.header("x-request-id", request.id);
-    done();
-  });
+  app.addHook("onRequest", exposeRequestId);
   registerServerTiming(app, config.serverTiming);
   registerProblemHandlers(app, deps.random);
   await registerStandInStaff(app, deps.staffDirectory, config.devStandInAuth, sendNotFound);
@@ -83,15 +89,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   const { db } = deps;
   if (db !== null) {
-    await app.register(
-      (api, _opts, done) => {
-        registerReferenceRoutes(api, db);
-        registerAvailabilityRoutes(api, db, deps.clock);
-        registerAppointmentRoutes(api, { db, clock: deps.clock, config, random: deps.random });
-        done();
-      },
-      { prefix: "/api" },
-    );
+    const apiRoutes: FastifyPluginCallback = (api, _opts, done) => {
+      registerReferenceRoutes(api, db);
+      registerAvailabilityRoutes(api, db, deps.clock);
+      registerAppointmentRoutes(api, { db, clock: deps.clock, config, random: deps.random });
+      done();
+    };
+    await app.register(apiRoutes, { prefix: "/api" });
   }
 
   return app;
