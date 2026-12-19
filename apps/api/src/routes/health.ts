@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "../db/schema.js";
 
@@ -37,11 +37,16 @@ async function notReadyReason(db: Kysely<Database> | null): Promise<string | nul
   }
 }
 
+function reportHealth() {
+  return { status: "ok" };
+}
+
 export function registerHealthRoutes(app: FastifyInstance, db: Kysely<Database> | null): void {
-  app.get("/health", () => ({ status: "ok" }));
-  app.get("/ready", async (_request, reply) => {
+  const reportReadiness = async (_request: FastifyRequest, reply: FastifyReply) => {
     const reason = await notReadyReason(db);
     if (reason === null) return { status: "ready" };
     return reply.code(503).send({ status: "not_ready", reason });
-  });
+  };
+  app.get("/health", reportHealth);
+  app.get("/ready", reportReadiness);
 }

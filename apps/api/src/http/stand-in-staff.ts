@@ -1,4 +1,10 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
+import type {
+  FastifyInstance,
+  FastifyPluginCallback,
+  FastifyReply,
+  FastifyRequest,
+  RouteHandlerMethod,
+} from "fastify";
 import { z } from "zod";
 import { problem } from "./problem.js";
 
@@ -43,15 +49,18 @@ export async function registerStandInStaff(
   };
 
   app.decorateRequest("staff", undefined as unknown as StaffMember);
-  app.addHook("onRequest", async (request, reply) => {
+  const requireStaffOnApiRoutes = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> => {
     if (isApiRoute(request.routeOptions.url)) await requireStaff(request, reply);
-  });
-  await app.register(
-    (api, _opts, done) => {
-      api.addHook("onRequest", requireStaff);
-      api.setNotFoundHandler(apiNotFound);
-      done();
-    },
-    { prefix: apiPrefix },
-  );
+  };
+  const standInStaffApiScope: FastifyPluginCallback = (api, _opts, done) => {
+    api.addHook("onRequest", requireStaff);
+    api.setNotFoundHandler(apiNotFound);
+    done();
+  };
+
+  app.addHook("onRequest", requireStaffOnApiRoutes);
+  await app.register(standInStaffApiScope, { prefix: apiPrefix });
 }
