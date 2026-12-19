@@ -435,6 +435,68 @@ test("a cancelled card and a new card at the same start each fill their own rows
   expect(header.getAttribute("colspan")).toBe("3");
 });
 
+test("a cancelled card's extra sub-column splits only the rows its card covers", async () => {
+  api.appointments.push(
+    appointmentAt(`${BOOKING_DATE}T09:00`, `${BOOKING_DATE}T10:00`, {
+      id: "a0000000-0000-4000-8000-000000000004",
+    }),
+    appointmentAt(`${BOOKING_DATE}T12:00`, `${BOOKING_DATE}T12:45`, {
+      id: "a0000000-0000-4000-8000-000000000005",
+      bay: BAYS[1],
+      technician: TECHNICIANS[1],
+      serviceTypeId: OIL.id,
+    }),
+    appointmentAt(`${BOOKING_DATE}T15:00`, `${BOOKING_DATE}T16:00`, { status: "cancelled" }),
+    appointmentAt(`${BOOKING_DATE}T15:00`, `${BOOKING_DATE}T16:00`, {
+      id: "a0000000-0000-4000-8000-000000000002",
+    }),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await waitFor(() => {
+    expect(within(board()).getAllByRole("article")).toHaveLength(4);
+  });
+  const table = within(board()).getByRole("table");
+  const rowAt = (time: string) => {
+    const row = Array.from(table.querySelectorAll("tbody tr")).find(
+      (candidate) => candidate.querySelector("th")?.textContent === time,
+    );
+    if (!(row instanceof HTMLTableRowElement)) throw new Error(`no row at ${time}`);
+    return Array.from(row.cells).map((cell) => ({
+      card: cell.querySelector("article")?.getAttribute("aria-label") ?? null,
+      colSpan: cell.colSpan,
+    }));
+  };
+
+  expect(rowAt("09:00")).toEqual([
+    { card: null, colSpan: 1 },
+    { card: "09:00–10:00 Wheel alignment", colSpan: 2 },
+    { card: null, colSpan: 1 },
+  ]);
+  expect(rowAt("12:00")).toEqual([
+    { card: null, colSpan: 1 },
+    { card: null, colSpan: 2 },
+    { card: "12:00–12:45 Oil change", colSpan: 1 },
+  ]);
+  expect(rowAt("15:00")).toEqual([
+    { card: null, colSpan: 1 },
+    { card: "15:00–16:00 Wheel alignment", colSpan: 1 },
+    { card: "15:00–16:00 Wheel alignment", colSpan: 1 },
+    { card: null, colSpan: 1 },
+  ]);
+  expect(rowAt("15:15")).toEqual([
+    { card: null, colSpan: 1 },
+    { card: null, colSpan: 1 },
+  ]);
+  expect(Array.from(table.querySelectorAll("col")).map((col) => [col.className, col.span])).toEqual(
+    [
+      ["time-column", 1],
+      ["lane-column", 2],
+      ["lane-column", 1],
+    ],
+  );
+});
+
 test("a day with bookings draws every row from the earliest free start to the latest free end", async () => {
   api.appointments.push(appointmentAt(`${BOOKING_DATE}T09:00`, `${BOOKING_DATE}T09:45`));
   const lastStartOf: Record<string, string> = { [OIL.id]: "17:30", [ALIGNMENT.id]: "17:15" };

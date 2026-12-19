@@ -52,6 +52,12 @@ interface ColumnLayout {
   laneCount: number;
   startingAt: Map<string, Placed>;
   covered: Set<string>;
+  lanesInRow: Map<number, number>;
+}
+
+interface LaneCell {
+  lane: number;
+  colSpan: number;
 }
 
 interface BoardAnnouncement {
@@ -157,16 +163,44 @@ function layoutOf(
   const laneEnds: number[] = [];
   const startingAt = new Map<string, Placed>();
   const covered = new Set<string>();
+  const lanesInRow = new Map<number, number>();
+  let group = { firstRow: 0, endRow: 0, lanes: 0 };
+  const closeGroup = () => {
+    for (let row = group.firstRow; row < group.endRow; row += 1) lanesInRow.set(row, group.lanes);
+  };
   for (const entry of placed) {
+    if (entry.firstRow >= group.endRow) {
+      closeGroup();
+      group = { firstRow: entry.firstRow, endRow: entry.endRow, lanes: 0 };
+    }
     const freeLane = laneEnds.findIndex((laneEnd) => laneEnd <= entry.firstRow);
     const lane = freeLane === -1 ? laneEnds.length : freeLane;
     laneEnds[lane] = entry.endRow;
+    group = {
+      ...group,
+      endRow: Math.max(group.endRow, entry.endRow),
+      lanes: Math.max(group.lanes, lane + 1),
+    };
     startingAt.set(cellKeyOf(entry.firstRow, lane), entry);
     for (let row = entry.firstRow + 1; row < entry.endRow; row += 1) {
       covered.add(cellKeyOf(row, lane));
     }
   }
-  return { laneCount: Math.max(1, laneEnds.length), startingAt, covered };
+  closeGroup();
+  return { laneCount: Math.max(1, laneEnds.length), startingAt, covered, lanesInRow };
+}
+
+function laneCellsOf(layout: ColumnLayout | undefined, row: number): LaneCell[] {
+  const laneCount = layout?.laneCount ?? 1;
+  const used = layout?.lanesInRow.get(row) ?? 1;
+  return Array.from({ length: used }, (_, lane) => ({
+    lane,
+    colSpan: lane === used - 1 ? laneCount - lane : 1,
+  }));
+}
+
+function spanOrUndefined(span: number): number | undefined {
+  return span > 1 ? span : undefined;
 }
 
 function cancelFailure(status: number): string {
@@ -509,24 +543,39 @@ function BoardTable({
     ]),
   );
 
+  const laneCountOf = (columnId: string) => layouts.get(columnId)?.laneCount ?? 1;
+  const totalLanes = columns.reduce((total, column) => total + laneCountOf(column.id), 0);
+
   return (
     <div className="board-scroll">
       {empty && <p className="hint">No appointments on this day.</p>}
-      <table className="board-table">
+      <table
+        className="board-table"
+        style={{
+          width: `calc(var(--time-column) + ${String(totalLanes)} * var(--lane-column))`,
+        }}
+      >
         <caption>
           {board.date} · times in {board.timeZone}
         </caption>
+        <colgroup>
+          <col className="time-column" />
+          {columns.map((column) => (
+            <col
+              key={column.id}
+              className="lane-column"
+              span={spanOrUndefined(laneCountOf(column.id))}
+            />
+          ))}
+        </colgroup>
         <thead>
           <tr>
             <th scope="col">Time</th>
-            {columns.map((column) => {
-              const laneCount = layouts.get(column.id)?.laneCount ?? 1;
-              return (
-                <th scope="col" key={column.id} colSpan={laneCount > 1 ? laneCount : undefined}>
-                  {column.name}
-                </th>
-              );
-            })}
+            {columns.map((column) => (
+              <th scope="col" key={column.id} colSpan={spanOrUndefined(laneCountOf(column.id))}>
+                {column.name}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -535,7 +584,7 @@ function BoardTable({
               <th scope="row">{clockAt(minute)}</th>
               {columns.flatMap((column) => {
                 const layout = layouts.get(column.id);
-                return Array.from({ length: layout?.laneCount ?? 1 }, (_, lane) => {
+                return laneCellsOf(layout, rowIndex).map(({ lane, colSpan }) => {
                   const cellKey = `${column.id}:${String(lane)}`;
                   const placed = layout?.startingAt.get(cellKeyOf(rowIndex, lane));
                   if (placed !== undefined) {
@@ -544,6 +593,7 @@ function BoardTable({
                       <td
                         key={placed.appointment.id}
                         rowSpan={placed.endRow - placed.firstRow}
+                        colSpan={spanOrUndefined(colSpan)}
                         className={busy ? "card-cell busy" : "card-cell"}
                       >
                         <AppointmentCard
@@ -556,7 +606,7 @@ function BoardTable({
                     );
                   }
                   if (layout?.covered.has(cellKeyOf(rowIndex, lane)) === true) return null;
-                  return <td key={cellKey} />;
+                  return <td key={cellKey} colSpan={spanOrUndefined(colSpan)} />;
                 });
               })}
             </tr>

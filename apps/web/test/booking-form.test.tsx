@@ -337,7 +337,14 @@ test("network error and 503 keep the key", async () => {
 
 test("a final answer starts a new key", async () => {
   server.use(
-    answerInOrder([slotUnavailable([]), () => problemResponse(422, "OUTSIDE_HOURS"), created()]),
+    answerInOrder([
+      slotUnavailable([]),
+      () =>
+        problemResponse(422, "OUTSIDE_HOURS", {
+          detail: "The appointment does not fit the opening hours",
+        }),
+      created(),
+    ]),
   );
   renderApp();
   await fillValidBooking();
@@ -349,7 +356,7 @@ test("a final answer starts a new key", async () => {
   submitBooking();
   await waitFor(async () => {
     expect((await bookingAnnouncement()).textContent).toContain(
-      "The appointment does not fit inside the opening hours.",
+      "The appointment does not fit the opening hours",
     );
   });
   submitBooking();
@@ -460,6 +467,92 @@ test("invalid form shows field errors and sends nothing", async () => {
 
   expect((await bookingAnnouncement()).textContent).toContain("Check the marked fields.");
   expect(screen.getByText("An email or a phone number is required")).toBeTruthy();
+  expect(api.bookings).toHaveLength(0);
+});
+
+test.each([
+  "The dealership is closed on that day.",
+  "The dealership is closed for part or all of that time.",
+])("a rule answer shows the server's own detail: %s", async (detail) => {
+  server.use(answerInOrder([() => problemResponse(422, "OUTSIDE_HOURS", { detail })]));
+  renderApp();
+  await fillValidBooking();
+
+  submitBooking();
+
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toBe(detail);
+  });
+});
+
+test.each([
+  ["OUTSIDE_HOURS", "The appointment does not fit inside the opening hours."],
+  ["DST_GAP", "That local time does not exist on this day, because the clocks go forward."],
+])("a %s answer with a blank detail falls back to the page's own words", async (code, words) => {
+  server.use(answerInOrder([() => problemResponse(422, code, { detail: " " })]));
+  renderApp();
+  await fillValidBooking();
+
+  submitBooking();
+
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toBe(words);
+  });
+});
+
+test("a reused request key keeps the page's instruction to submit again", async () => {
+  server.use(
+    answerInOrder([
+      () =>
+        problemResponse(422, "IDEMPOTENCY_KEY_REUSED", {
+          detail: "The key was already used with a different request",
+        }),
+    ]),
+  );
+  renderApp();
+  await fillValidBooking();
+
+  submitBooking();
+
+  await waitFor(async () => {
+    expect((await bookingAnnouncement()).textContent).toBe(
+      "This request key was already used for a different booking. Submit again to send it fresh.",
+    );
+  });
+});
+
+test("a client-side validation failure focuses the first invalid field", async () => {
+  server.use(answerInOrder([]));
+  renderApp();
+  await fillValidBooking();
+  const outcome = screen.getByRole("group", { name: "Booking outcome" });
+
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "" } });
+  submitBooking();
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"));
+  });
+  expect(within(outcome).getByRole("status").textContent).toContain("Check the marked fields.");
+
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Jo Bloggs" } });
+  submitBooking();
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByLabelText("Email"));
+  });
+
+  fireEvent.change(screen.getByLabelText("Identifier 1 value"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "25:00" } });
+  submitBooking();
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByLabelText("Start time"));
+  });
+
+  fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "09:30" } });
+  submitBooking();
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByLabelText("Identifier 1 value"));
+  });
   expect(api.bookings).toHaveLength(0);
 });
 
@@ -621,7 +714,10 @@ test("after Book the outcome scrolls into view and takes focus", async () => {
   server.use(
     answerInOrder([
       slotUnavailable([{ localStart: `${BOOKING_DATE}T10:00`, capacity: 1 }]),
-      () => problemResponse(422, "OUTSIDE_HOURS"),
+      () =>
+        problemResponse(422, "OUTSIDE_HOURS", {
+          detail: "The appointment does not fit the opening hours",
+        }),
       () => problemResponse(503, "RESOURCE_BUSY"),
       created(),
     ]),
@@ -819,6 +915,29 @@ test("the focused outcome draws a focus outline", () => {
   );
   expect(outline.style).toBe("solid");
   expect(outline.width).not.toBe("0");
+});
+
+test("the outcome scrolls in with room for its whole focus outline", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(resolve(import.meta.dirname, "../src/app.css"), "utf8");
+  document.head.append(style);
+  const outcome = document.createElement("div");
+  outcome.className = "outcome";
+  outcome.tabIndex = -1;
+  document.body.append(outcome);
+  outcome.focus();
+  const computed = getComputedStyle(outcome);
+  const pixels = (value: string) => Number.parseFloat(value);
+  const outlineReach = pixels(computed.outlineOffset) + pixels(computed.outlineWidth);
+  const margins = [
+    computed.getPropertyValue("scroll-margin-top"),
+    computed.getPropertyValue("scroll-margin-bottom"),
+  ].map(pixels);
+  outcome.remove();
+  style.remove();
+
+  expect(outlineReach).toBeGreaterThan(0);
+  for (const margin of margins) expect(margin).toBeGreaterThanOrEqual(outlineReach);
 });
 
 test("a kept key is resent with the staff member it was first sent with", async () => {
