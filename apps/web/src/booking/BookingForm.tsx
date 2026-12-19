@@ -380,7 +380,16 @@ export function BookingForm({
   const stage = useRef<Stage>("open");
   const outcomeRef = useRef<HTMLDivElement>(null);
   const firstFieldRef = useRef<HTMLSelectElement>(null);
+  const lifetime = useRef<AbortController | null>(null);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => {
+      controller.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (focusRequest === null) return;
@@ -532,6 +541,8 @@ export function BookingForm({
     const retryingAs = staffNameOf(staffId);
     setPhase({ kind: "sending", resend: false, retryingAs: kept ? retryingAs : null });
     requestFocus(FOCUS_OUTCOME);
+    const signal = lifetime.current?.signal ?? new AbortController().signal;
+    const unmounted = () => signal.aborted;
     const post = () =>
       apiFetch({
         method: "POST",
@@ -541,12 +552,15 @@ export function BookingForm({
         idempotencyKey,
         staffId,
         timeoutMs,
+        signal,
       });
 
     let result = await post();
+    if (unmounted()) return;
     if (result.status === 0) {
       setPhase({ kind: "sending", resend: true, retryingAs });
       result = await post();
+      if (unmounted()) return;
     }
     keys.settle(result.status);
 
