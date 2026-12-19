@@ -12,6 +12,8 @@ const flag = z
   .default("false")
   .transform((value) => value === "true");
 
+const STAND_IN_AUTH_ENVIRONMENTS: ReadonlySet<string> = new Set(["development", "test"]);
+
 const EnvSchema = z.object({
   NODE_ENV: z.string().default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -53,8 +55,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     throw new ConfigError(`Invalid environment: ${names.join(", ")}`);
   }
   const e = parsed.data;
-  if (e.DEV_STAND_IN_AUTH && e.NODE_ENV === "production") {
-    throw new ConfigError("DEV_STAND_IN_AUTH must not be enabled when NODE_ENV=production");
+  if (e.DEV_STAND_IN_AUTH && !STAND_IN_AUTH_ENVIRONMENTS.has(e.NODE_ENV)) {
+    throw new ConfigError("DEV_STAND_IN_AUTH is only allowed when NODE_ENV is development or test");
   }
   return {
     nodeEnv: e.NODE_ENV,
