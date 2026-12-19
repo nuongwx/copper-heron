@@ -129,19 +129,36 @@ pnpm verify
 
 Typecheck, lint, all tests, format check and the OpenAPI drift check (`pnpm --filter @app/api openapi:write` regenerates the document). CI runs the same on every pull request.
 
-| Suite                                  | What it proves                                                                                                                                                                              |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/contract`                    | Request shapes: local dates and times, VIN format and the US check digit, contact rules                                                                                                     |
-| `apps/api` unit                        | Time rules (DST gaps and overlaps, windows, grid, hours), day model and free starts, matching and normalising, lock keys, deadlines                                                         |
-| `apps/api` integration (real Postgres) | Exclusion constraints and composite keys, database privileges, booking, refusals and alternatives, replays of duplicate requests, cancel, day board, no personal data in logs or traces     |
-| `apps/api` concurrency                 | Twenty parallel bookings at one slot give exactly one winner; capacity is respected; booking against cancel and against blocked time in both orders; duplicate keys book once; no deadlocks |
-| `apps/web`                             | Duplicate-request key handling (no double booking on double submit, timeout or retry), dealership-local time regardless of browser zone, inspector and race button                          |
+| Suite                                  | What it proves                                                                                                                                                                                           |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/contract`                    | Request shapes: local dates and times, VIN format and the US check digit, contact rules                                                                                                                  |
+| `apps/api` unit                        | Time rules (DST gaps and overlaps, windows, grid, hours), day model and free starts, matching and normalising, lock keys, deadlines                                                                      |
+| `apps/api` integration (real Postgres) | Exclusion constraints and composite keys, database privileges, booking, refusals and alternatives, replays of duplicate requests, cancel, day board, no personal data in logs or traces                  |
+| `apps/api` concurrency                 | Twenty parallel bookings at one slot give exactly one winner; capacity is respected and not lost; booking against cancel and against blocked time in both orders; duplicate keys book once; no deadlocks |
+| `apps/web`                             | Duplicate-request key handling (no double booking on double submit, timeout or retry), dealership-local time regardless of browser zone, inspector and race button                                       |
+
+How to read the concurrency tests:
+
+- They run with 30 s test limits (booking deadline, lock wait, pool connect) so a slow machine cannot turn a refusal into a busy answer. Under the real limits (5 s deadline, 2 s lock wait) they were also run 10 times: 120 of 120 passed with 0 busy answers; the slowest booking took 1.2 s against the 2 s lock wait, about 1.7× headroom.
+- The "booking against blocked time" race uses a test-only writer that follows the designed lock order. The endpoint for blocking time is designed, not built.
+- The dealership lock is the main guard against double booking. The overlap check after each run is a backstop: the database's exclusion constraints make it impossible for it to find anything.
 
 The API tests run under `TZ=Pacific/Kiritimati` so nothing passes by relying on the machine's zone. `API_TEST_MAX_WORKERS` (default 4) limits parallel test files.
 
 ## Known limits
 
-- The web form has no identifier country field, so the US VIN check-digit rule is enforced only for requests that send `country: "US"` directly to the API.
+- **Performance** was measured on one laptop with a stand-in load: p95 latency 47 ms at about 10 requests per second and 192 ms at 173 requests per second. Two API instances and PgBouncer 1.26.2 were tested; older PgBouncer versions were not.
+- **Duplicate-request records are never cleaned up.** The purge job is designed, not built, and each dealer group's `retention_days` is stored but not read yet.
+- **The day board does not show bay outages or technician absences.** The server still refuses bookings that hit them.
+- **The US VIN check-digit rule is API-only.** The web form has no identifier country field, so the rule applies only to requests that send `country: "US"` directly to the API.
+- **The "incoming request" log line has no `staffId`.** Fastify writes it before the staff check runs; the "request completed" line has it.
+- **The race script counts only its own requests.** Two copies running at once each report their own share.
+- **httpyac reports success when its opening script fails** (for example on Node 24, where `Temporal` is missing). Read its "14 requests processed (14 succeeded)" line rather than the exit code.
+- **Web app leftovers:**
+  - A start that was cancelled and rebooked makes that board lane double width for the whole day, so the board scrolls sideways inside its panel.
+  - Board rows have uneven heights.
+  - Focus returns to the page body after the inspector's "New requests" button.
+  - One console 404 appears per page load.
 
 ## Built and designed
 
