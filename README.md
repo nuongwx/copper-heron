@@ -141,7 +141,6 @@ The API tests run under `TZ=Pacific/Kiritimati` so nothing passes by relying on 
 
 ## Known limits
 
-- The debug pane's request inspector keeps its scroll position, so new rows can arrive above the visible part of the list.
 - The web form has no identifier country field, so the US VIN check-digit rule is enforced only for requests that send `country: "US"` directly to the API.
 
 ## Built and designed
