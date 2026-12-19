@@ -74,7 +74,66 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -133,7 +192,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -248,7 +307,7 @@
           "400": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -307,7 +366,7 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -366,7 +425,66 @@
           "404": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -425,7 +543,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -577,7 +695,7 @@
           "400": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -636,7 +754,7 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -695,7 +813,66 @@
           "404": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -754,7 +931,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1090,7 +1267,7 @@
           "400": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1149,7 +1326,7 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1208,7 +1385,7 @@
           "404": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1267,7 +1444,7 @@
           "409": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "anyOf": [
                     {
@@ -1410,10 +1587,187 @@
               }
             }
           },
+          "413": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
           "422": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1472,7 +1826,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1765,7 +2119,7 @@
           "400": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1824,7 +2178,7 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1883,7 +2237,66 @@
           "404": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -1942,7 +2355,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2180,7 +2593,7 @@
           "400": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2239,7 +2652,7 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2298,7 +2711,7 @@
           "404": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2357,7 +2770,184 @@
           "409": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2416,7 +3006,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2633,7 +3223,7 @@
           "400": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2692,7 +3282,7 @@
           "401": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2751,7 +3341,66 @@
           "404": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VALIDATION_FAILED",
+                        "AUTH_REQUIRED",
+                        "NOT_FOUND",
+                        "PAYLOAD_TOO_LARGE",
+                        "SLOT_UNAVAILABLE",
+                        "VEHICLE_AMBIGUOUS",
+                        "STATE_CHANGED",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "OUTSIDE_HOURS",
+                        "OFF_GRID",
+                        "OUTSIDE_WINDOW",
+                        "DST_GAP",
+                        "DST_OVERLAP",
+                        "UNSUPPORTED_MEDIA_TYPE",
+                        "RESOURCE_BUSY",
+                        "INTERNAL"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code",
+                    "requestId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
@@ -2810,7 +3459,7 @@
           "503": {
             "description": "Default Response",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "type": "object",
                   "properties": {
