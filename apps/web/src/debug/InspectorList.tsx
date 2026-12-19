@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { TimingMetric } from "../api/server-timing.js";
 import { inspectorStore, useInspectorEntries, type InspectorEntry } from "./inspector-store.js";
 
 const SHOWN_METRICS = ["db", "lock"];
+const TOP_TOLERANCE_PX = 4;
 
 type CopyState = "idle" | "copied" | "failed";
 
@@ -116,10 +117,39 @@ function InspectorRow({ entry }: InspectorRowProps) {
   );
 }
 
+function isAtTop(list: HTMLElement): boolean {
+  return list.scrollTop <= TOP_TOLERANCE_PX;
+}
+
 export function InspectorList() {
   const entries = useInspectorEntries();
   const headingId = useId();
   const newestFirst = [...entries].reverse();
+  const newestId = entries.at(-1)?.id ?? null;
+  const listRef = useRef<HTMLOListElement>(null);
+  const atTopRef = useRef(true);
+  const seenNewestRef = useRef(newestId);
+  const [unseen, setUnseen] = useState(false);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const arrived = newestId !== null && newestId !== seenNewestRef.current;
+    seenNewestRef.current = newestId;
+    if (newestId === null) {
+      setUnseen(false);
+      return;
+    }
+    if (!arrived || list === null) return;
+    if (atTopRef.current) list.scrollTop = 0;
+    else setUnseen(true);
+  }, [newestId]);
+
+  function showNewest(): void {
+    const list = listRef.current;
+    if (list !== null) list.scrollTop = 0;
+    atTopRef.current = true;
+    setUnseen(false);
+  }
 
   return (
     <section className="inspector" aria-labelledby={headingId}>
@@ -137,7 +167,21 @@ export function InspectorList() {
         </button>
       </div>
       {entries.length === 0 && <p className="hint">No requests yet.</p>}
-      <ol className="inspector-list" aria-labelledby={headingId}>
+      {unseen && (
+        <button type="button" className="new-requests" onClick={showNewest}>
+          New requests
+        </button>
+      )}
+      <ol
+        ref={listRef}
+        className="inspector-list"
+        aria-labelledby={headingId}
+        onScroll={(event) => {
+          const atTop = isAtTop(event.currentTarget);
+          atTopRef.current = atTop;
+          if (atTop) setUnseen(false);
+        }}
+      >
         {newestFirst.map((entry) => (
           <InspectorRow key={entry.id} entry={entry} />
         ))}

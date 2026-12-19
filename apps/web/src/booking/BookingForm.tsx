@@ -55,15 +55,25 @@ const identifierTypeNames: Record<VehicleIdentifierType, string> = {
   other: "Other",
 };
 
-const ruleWords: Partial<Record<ErrorCode, string>> = {
+const clientWords: Partial<Record<ErrorCode, string>> = {
+  IDEMPOTENCY_KEY_REUSED:
+    "This request key was already used for a different booking. Submit again to send it fresh.",
+};
+
+const ruleFallbackWords: Partial<Record<ErrorCode, string>> = {
   OUTSIDE_HOURS: "The appointment does not fit inside the opening hours.",
   OFF_GRID: "The start is not on the slot grid.",
   OUTSIDE_WINDOW: "The start is outside the booking window: it is in the past or too far ahead.",
   DST_GAP: "That local time does not exist on this day, because the clocks go forward.",
   DST_OVERLAP: "That local time happens twice on this day, because the clocks go back.",
-  IDEMPOTENCY_KEY_REUSED:
-    "This request key was already used for a different booking. Submit again to send it fresh.",
 };
+
+function ruleAnswerText(problem: Problem): string {
+  const ownWords = clientWords[problem.code];
+  if (ownWords !== undefined) return ownWords;
+  if (problem.detail.trim() !== "") return problem.detail;
+  return ruleFallbackWords[problem.code] ?? problem.detail;
+}
 
 const ServerFieldErrors = z.array(z.object({ path: z.string(), message: z.string() }));
 
@@ -113,11 +123,18 @@ type Phase =
 
 type Stage = "open" | "sending" | "closed";
 
-type FocusTarget = "outcome" | "first-field";
+type FocusTarget = { kind: "outcome" } | { kind: "first-field" } | { kind: "field"; key: string };
 
 interface FocusRequest {
   target: FocusTarget;
   serial: number;
+}
+
+const FOCUS_OUTCOME: FocusTarget = { kind: "outcome" };
+const FOCUS_FIRST_FIELD: FocusTarget = { kind: "first-field" };
+
+function fieldIdOf(baseId: string, key: string): string {
+  return `${baseId}-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
 }
 
 const fieldKeys = new Set([
@@ -213,6 +230,37 @@ function isPlaced(key: string): boolean {
   return fieldKeys.has(key) || identifierFieldKey.test(key);
 }
 
+function fieldOrderOf(identifierCount: number): [string, string][] {
+  const identifierFields = Array.from(
+    { length: identifierCount },
+    (_, index): [string, string][] => {
+      const typeKey = `vehicle.identifiers[${String(index)}].type`;
+      const valueKey = `vehicle.identifiers[${String(index)}].value`;
+      return [
+        [typeKey, typeKey],
+        [valueKey, valueKey],
+      ];
+    },
+  ).flat();
+  return [
+    ["serviceTypeId", "serviceTypeId"],
+    ["date", "date"],
+    ["localStart", "date"],
+    ["time", "time"],
+    ...identifierFields,
+    ["vehicle.identifiers", "vehicle.identifiers[0].value"],
+    ["contact.name", "contact.name"],
+    ["contact", "contact.email"],
+    ["contact.email", "contact.email"],
+    ["contact.phone", "contact.phone"],
+  ];
+}
+
+function firstInvalidFieldOf(errors: FieldErrors, identifierCount: number): string | null {
+  const found = fieldOrderOf(identifierCount).find(([errorKey]) => errors[errorKey] !== undefined);
+  return found === undefined ? null : found[1];
+}
+
 function invalidOutcome(
   entries: readonly { key: string; message: string }[],
   message: string,
@@ -254,7 +302,7 @@ function answerOutcome(result: ApiResult<Appointment>): { errors: FieldErrors; n
     }
   }
   if (result.status === 422 && problem !== null) {
-    return plain(ruleWords[problem.code] ?? problem.detail);
+    return plain(ruleAnswerText(problem));
   }
   if (result.status === 400) {
     const listed = ServerFieldErrors.safeParse(problem?.errors);
@@ -336,8 +384,13 @@ export function BookingForm({
 
   useEffect(() => {
     if (focusRequest === null) return;
-    if (focusRequest.target === "first-field") {
+    const { target } = focusRequest;
+    if (target.kind === "first-field") {
       firstFieldRef.current?.focus();
+      return;
+    }
+    if (target.kind === "field") {
+      document.getElementById(fieldIdOf(baseId, target.key))?.focus();
       return;
     }
     const outcome = outcomeRef.current;
@@ -394,7 +447,7 @@ export function BookingForm({
       ? `The unconfirmed earlier attempt will be retried as ${staffNameOf(keys.keptStaffId)}. Change the form to start a new booking as ${staffNameOf(selectedStaffId)}.`
       : null;
 
-  const idOf = (key: string) => `${baseId}-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
+  const idOf = (key: string) => fieldIdOf(baseId, key);
   const errorIdOf = (key: string) => `${idOf(key)}-error`;
   const invalidProps = (...keys: string[]) => {
     const marked = keys.filter((key) => fieldErrors[key] !== undefined);
@@ -468,7 +521,8 @@ export function BookingForm({
       );
       setFieldErrors(outcome.errors);
       setPhase({ kind: "editing", notice: outcome.notice, answeredFor: null });
-      requestFocus("outcome");
+      const firstInvalid = firstInvalidFieldOf(outcome.errors, state.identifiers.length);
+      requestFocus(firstInvalid === null ? FOCUS_OUTCOME : { kind: "field", key: firstInvalid });
       return;
     }
 
@@ -477,7 +531,7 @@ export function BookingForm({
     const { key: idempotencyKey, staffId, kept } = keys.keyFor(state, staffStore.getSnapshot());
     const retryingAs = staffNameOf(staffId);
     setPhase({ kind: "sending", resend: false, retryingAs: kept ? retryingAs : null });
-    requestFocus("outcome");
+    requestFocus(FOCUS_OUTCOME);
     const post = () =>
       apiFetch({
         method: "POST",
@@ -503,7 +557,7 @@ export function BookingForm({
       setPhase(
         result.ok ? { kind: "booked", appointment: result.data } : { kind: "bookedUnreadable" },
       );
-      requestFocus("outcome");
+      requestFocus(FOCUS_OUTCOME);
       refreshBookings(queryClient);
       return;
     }
@@ -511,7 +565,7 @@ export function BookingForm({
     const outcome = answerOutcome(result);
     setFieldErrors(outcome.errors);
     setPhase({ kind: "editing", notice: outcome.notice, answeredFor: JSON.stringify(state) });
-    requestFocus("outcome");
+    requestFocus(FOCUS_OUTCOME);
     if (refreshesBoard(result)) refreshBookings(queryClient);
   }
 
@@ -534,7 +588,7 @@ export function BookingForm({
     setDraft(emptyDraft(serviceTypeId === "" ? null : serviceTypeId, draft.suggestAlternatives));
     setFieldErrors({});
     setPhase({ kind: "editing", notice: null, answeredFor: null });
-    requestFocus("first-field");
+    requestFocus(FOCUS_FIRST_FIELD);
   }
 
   const serviceNameOf = (id: string) =>
