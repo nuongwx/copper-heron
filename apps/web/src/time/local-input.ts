@@ -1,12 +1,18 @@
 import { LocalDate, LocalTime } from "@app/contract";
+import type { ZodType } from "zod";
 
 export const DATE_PLACEHOLDER = "YYYY-MM-DD";
 export const TIME_PLACEHOLDER = "HH:mm";
 
+function firstProblemOf(schema: ZodType, typed: string): string | undefined {
+  const parsed = schema.safeParse(typed);
+  return parsed.success ? undefined : parsed.error.issues[0]?.message;
+}
+
 export function dateProblemOf(typed: string): string | undefined {
-  return LocalDate.safeParse(typed).success ? undefined : "Use YYYY-MM-DD, a date in 2000–2099.";
+  return firstProblemOf(LocalDate, typed);
 }
 
 export function timeProblemOf(typed: string): string | undefined {
-  return LocalTime.safeParse(typed).success ? undefined : "Use 24-hour HH:mm.";
+  return firstProblemOf(LocalTime, typed);
 }
