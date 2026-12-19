@@ -1,4 +1,5 @@
-import { FastifyOtelInstrumentation } from "@fastify/otel";
+import { FastifyOtelInstrumentation, type FastifyOtelLifecycleHookInfo } from "@fastify/otel";
+import type { Span } from "@opentelemetry/api";
 import { PrometheusExporter } from "@opentelemetry/exporter-prometheus";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { HttpInstrumentation } from "@opentelemetry/instrumentation-http";
@@ -31,6 +32,13 @@ const clientAddressAttributesRemoved = {
   "network.peer.address": undefined,
   "network.peer.port": undefined,
 };
+
+const singleNameToken = /^[\w$@./-]+$/;
+
+function nameHookSpan(span: Span, info: FastifyOtelLifecycleHookInfo): void {
+  const handler = info.handler ?? "";
+  span.updateName(`${info.hookName} - ${singleNameToken.test(handler) ? handler : "anonymous"}`);
+}
 
 export async function shutdownWithin(
   telemetry: Telemetry,
@@ -86,7 +94,11 @@ export function startTelemetry(config: Config, overrides: TelemetryOverrides = {
         startIncomingSpanHook: () => clientAddressAttributesRemoved,
         ignoreIncomingRequestHook: (request) => request.socket.localPort === metricsPort,
       }),
-      new FastifyOtelInstrumentation({ registerOnInitialization: true, recordExceptions: false }),
+      new FastifyOtelInstrumentation({
+        registerOnInitialization: true,
+        recordExceptions: false,
+        lifecycleHook: nameHookSpan,
+      }),
       new PgInstrumentation(),
       new PinoInstrumentation(),
     ],
