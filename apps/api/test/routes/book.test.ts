@@ -494,7 +494,10 @@ describe("POST /api/appointments", () => {
       key,
     );
     expect(res.statusCode).toBe(422);
-    expect(res.json<Problem>().code).toBe("OUTSIDE_HOURS");
+    expect(res.json<Problem>()).toMatchObject({
+      code: "OUTSIDE_HOURS",
+      detail: "The dealership is closed for part or all of that time.",
+    });
     expect((await keyRow(key))?.response_status).toBe(422);
   });
 
@@ -573,10 +576,22 @@ describe("POST /api/appointments", () => {
     }
   });
 
+  it("a start after closing time is 422 OUTSIDE_HOURS about opening hours", async () => {
+    const res = await post(request({ localStart: `${WEDNESDAY}T17:30` }));
+    expect(res.statusCode).toBe(422);
+    expect(res.json<Problem>()).toMatchObject({
+      code: "OUTSIDE_HOURS",
+      detail: "The appointment does not fit the opening hours",
+    });
+  });
+
   it("closed Sunday is 422 OUTSIDE_HOURS", async () => {
     const res = await post(request({ localStart: `${SUNDAY}T10:00` }));
     expect(res.statusCode).toBe(422);
-    expect(res.json<Problem>().code).toBe("OUTSIDE_HOURS");
+    expect(res.json<Problem>()).toMatchObject({
+      code: "OUTSIDE_HOURS",
+      detail: "The dealership is closed on that day.",
+    });
   });
 
   it("other staff's dealership is 404", async () => {
@@ -730,7 +745,10 @@ describe("POST /api/appointments", () => {
       released = true;
       const res = await pending;
       expect(res.statusCode).toBe(422);
-      expect(res.json<Problem>().code).toBe("OUTSIDE_HOURS");
+      expect(res.json<Problem>()).toMatchObject({
+        code: "OUTSIDE_HOURS",
+        detail: "The dealership is closed for part or all of that time.",
+      });
       expect(res.json<Problem>()).not.toHaveProperty("alternatives");
     } finally {
       if (!released) await held.release();

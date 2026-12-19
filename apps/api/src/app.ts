@@ -1,6 +1,10 @@
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
-import Fastify, { type FastifyInstance, type onRequestHookHandler } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyPluginCallback,
+  type onRequestHookHandler,
+} from "fastify";
 import {
   jsonSchemaTransform,
   serializerCompiler,
@@ -80,15 +84,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   const { db } = deps;
   if (db !== null) {
-    await app.register(
-      (api, _opts, done) => {
-        registerReferenceRoutes(api, db);
-        registerAvailabilityRoutes(api, db, deps.clock);
-        registerAppointmentRoutes(api, { db, clock: deps.clock, config, random: deps.random });
-        done();
-      },
-      { prefix: "/api" },
-    );
+    const apiRoutes: FastifyPluginCallback = (api, _opts, done) => {
+      registerReferenceRoutes(api, db);
+      registerAvailabilityRoutes(api, db, deps.clock);
+      registerAppointmentRoutes(api, { db, clock: deps.clock, config, random: deps.random });
+      done();
+    };
+    await app.register(apiRoutes, { prefix: "/api" });
   }
 
   return app;
