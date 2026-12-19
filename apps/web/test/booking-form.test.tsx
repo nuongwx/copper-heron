@@ -863,9 +863,11 @@ test("a hint names who a kept key will be retried as once the picker differs", a
   );
 
   fireEvent.change(staffPicker(), { target: { value: RILEY.id } });
-  expect(screen.queryByText(hint)).toBeNull();
+  await waitFor(() => {
+    expect(screen.queryByText(hint)).toBeNull();
+  });
   fireEvent.change(staffPicker(), { target: { value: SAM.id } });
-  expect(screen.getByText(hint)).toBeTruthy();
+  expect(await screen.findByText(hint)).toBeTruthy();
 
   fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "020 7946 0000" } });
   expect(screen.queryByText(hint)).toBeNull();

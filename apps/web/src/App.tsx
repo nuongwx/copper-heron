@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { DEFAULT_TIMEOUT_MS } from "./api/client.js";
 import { dealershipsQuery, loadFailure } from "./api/queries.js";
@@ -6,6 +6,7 @@ import { DayBoard } from "./board/DayBoard.js";
 import { BookingForm, type FormSelection } from "./booking/BookingForm.js";
 import { DebugPane } from "./debug/DebugPane.js";
 import { StaffPicker } from "./staff/StaffPicker.js";
+import { useSelectedStaffId } from "./staff/staff-store.js";
 import { todayIn } from "./time/local-values.js";
 
 interface BoardView {
@@ -25,7 +26,8 @@ export interface AppProps {
 }
 
 export function App({ bookingTimeoutMs = DEFAULT_TIMEOUT_MS }: AppProps) {
-  const dealerships = useQuery(dealershipsQuery());
+  const staffId = useSelectedStaffId();
+  const dealerships = useQuery({ ...dealershipsQuery(staffId), placeholderData: keepPreviousData });
   const [formDealershipId, setFormDealershipId] = useState<string | null>(null);
   const [formDate, setFormDate] = useState<string | null>(null);
   const [boardView, setBoardView] = useState<BoardView>(FOLLOW_FORM);
@@ -107,7 +109,7 @@ export function App({ bookingTimeoutMs = DEFAULT_TIMEOUT_MS }: AppProps) {
             />
           )}
         </section>
-        <section className="panel" aria-labelledby="debug-heading">
+        <section className="panel debug-panel" aria-labelledby="debug-heading">
           <h2 id="debug-heading">Debug</h2>
           <DebugPane raceTarget={raceTarget} />
         </section>

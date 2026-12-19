@@ -3,9 +3,11 @@ import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { inspectorStore } from "../src/debug/inspector-store.js";
+import { clockAt, minutesOf } from "../src/time/local-values.js";
 import {
   appointmentAt,
   BAYS,
+  ALIGNMENT,
   BOOKING_DATE,
   createFakeApi,
   expectInlineError,
@@ -48,6 +50,34 @@ afterAll(() => {
 
 function board(): HTMLElement {
   return screen.getByRole("region", { name: "Day board" });
+}
+
+function rowHeaders(): string[] {
+  return within(board())
+    .getAllByRole("rowheader")
+    .map((header) => header.textContent);
+}
+
+function boardStatus(): HTMLElement {
+  return within(board()).getByRole("status");
+}
+
+function cardCell(name: string): HTMLTableCellElement {
+  const cell = within(board()).getByRole("article", { name }).closest("td");
+  if (cell === null) throw new Error(`${name} is not in a cell`);
+  return cell;
+}
+
+function rowTimeOf(cell: HTMLTableCellElement): string | null {
+  return cell.closest("tr")?.cells.item(0)?.textContent ?? null;
+}
+
+function freeStartsBetween(first: string, last: string, slotMinutes = 15): string[] {
+  const starts: string[] = [];
+  for (let minute = minutesOf(first); minute <= minutesOf(last); minute += slotMinutes) {
+    starts.push(clockAt(minute));
+  }
+  return starts;
 }
 
 function cellAt(time: string, column: string): HTMLTableCellElement {
@@ -286,11 +316,9 @@ test("a busy bay reads as busy in every row it occupies", async () => {
   await openBoardOn(BOOKING_DATE);
   await within(board()).findAllByRole("article");
 
-  expect(
-    within(board())
-      .getAllByRole("rowheader")
-      .map((header) => header.textContent),
-  ).toEqual(["09:00", "09:15", "09:30", "09:45", "10:00"]);
+  await waitFor(() => {
+    expect(rowHeaders()).toEqual(["09:00", "09:15", "09:30", "09:45", "10:00", "10:15", "10:30"]);
+  });
   for (const time of ["09:00", "09:15", "09:30", "09:45"]) {
     expect(within(cellAt(time, "Alignment 1")).getByText("09:00–10:00")).toBeTruthy();
   }
@@ -303,17 +331,13 @@ test("a busy bay reads as busy in every row it occupies", async () => {
   }
 });
 
-test("an empty day shows the day's free-start range", async () => {
+test("an empty day draws from the earliest free start to the latest free end", async () => {
   renderApp();
   await openBoardOn(BOOKING_DATE);
 
   expect(await within(board()).findByText("No appointments on this day.")).toBeTruthy();
   await waitFor(() => {
-    expect(
-      within(board())
-        .getAllByRole("rowheader")
-        .map((header) => header.textContent),
-    ).toEqual(["09:30", "09:45", "10:00"]);
+    expect(rowHeaders()).toEqual(["09:30", "09:45", "10:00", "10:15", "10:30"]);
   });
   expect(within(board()).queryByRole("article")).toBeNull();
 });
@@ -349,3 +373,138 @@ test("cancel moves focus to the reason, and Keep or a finished cancel moves it b
   });
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Day board" }));
 });
+
+test("a cancelled card and a new card at the same start each fill their own rows from that start", async () => {
+  api.appointments.push(
+    appointmentAt(`${BOOKING_DATE}T15:00`, `${BOOKING_DATE}T16:00`, { status: "cancelled" }),
+    appointmentAt(`${BOOKING_DATE}T15:00`, `${BOOKING_DATE}T16:00`, {
+      id: "a0000000-0000-4000-8000-000000000002",
+    }),
+    appointmentAt(`${BOOKING_DATE}T15:30`, `${BOOKING_DATE}T16:30`, {
+      id: "a0000000-0000-4000-8000-000000000003",
+      status: "cancelled",
+      serviceTypeId: OIL.id,
+    }),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await waitFor(() => {
+    expect(within(board()).getAllByRole("article")).toHaveLength(3);
+  });
+
+  const cells = within(board())
+    .getAllByRole("article")
+    .map((card) => card.closest("td"));
+  expect(new Set(cells).size).toBe(3);
+  const byName = within(board())
+    .getAllByRole("article")
+    .map((card) => {
+      const cell = card.closest("td");
+      if (cell === null) throw new Error("card outside a cell");
+      return {
+        name: card.getAttribute("aria-label"),
+        status: card.className,
+        row: rowTimeOf(cell),
+        rowSpan: cell.rowSpan,
+      };
+    });
+  expect(byName).toEqual(
+    expect.arrayContaining([
+      {
+        name: "15:00–16:00 Wheel alignment",
+        status: "appointment status-confirmed",
+        row: "15:00",
+        rowSpan: 4,
+      },
+      {
+        name: "15:00–16:00 Wheel alignment",
+        status: "appointment status-cancelled",
+        row: "15:00",
+        rowSpan: 4,
+      },
+      {
+        name: "15:30–16:30 Oil change",
+        status: "appointment status-cancelled",
+        row: "15:30",
+        rowSpan: 4,
+      },
+    ]),
+  );
+  expect(cardCell("15:30–16:30 Oil change").classList.contains("busy")).toBe(false);
+  const header = within(board()).getByRole("columnheader", { name: "Alignment 1" });
+  expect(header.getAttribute("colspan")).toBe("3");
+});
+
+test("a day with bookings draws every row from the earliest free start to the latest free end", async () => {
+  api.appointments.push(appointmentAt(`${BOOKING_DATE}T09:00`, `${BOOKING_DATE}T09:45`));
+  const lastStartOf: Record<string, string> = { [OIL.id]: "17:30", [ALIGNMENT.id]: "17:15" };
+  server.use(
+    http.get("/api/dealerships/:id/availability", ({ request }) => {
+      const search = new URL(request.url).searchParams;
+      const serviceTypeId = search.get("serviceTypeId") ?? "";
+      return HttpResponse.json({
+        dealershipId: RIVERSIDE.id,
+        serviceTypeId,
+        date: search.get("date"),
+        timeZone: RIVERSIDE.timeZone,
+        starts: freeStartsBetween("08:00", lastStartOf[serviceTypeId] ?? "08:00")
+          .filter((start) => start < "09:00" || start >= "09:45")
+          .map((localTime) => ({ localTime, capacity: 1 })),
+      });
+    }),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await within(board()).findByRole("article");
+
+  await waitFor(() => {
+    expect(rowHeaders().at(0)).toBe("08:00");
+  });
+  expect(rowHeaders()).toEqual(freeStartsBetween("08:00", "17:45"));
+  expect(cardCell("09:00–09:45 Wheel alignment").rowSpan).toBe(3);
+  expect(rowTimeOf(cardCell("09:00–09:45 Wheel alignment"))).toBe("09:00");
+});
+
+test.each(["date", "dealership"] as const)(
+  "the cancel message clears when the board %s changes",
+  async (changed) => {
+    const appointment = appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`);
+    api.appointments.push(appointment);
+    server.use(
+      http.post("/api/appointments/:id/cancel", () => {
+        const cancelled = { ...appointment, status: "cancelled" as const };
+        api.appointments = [cancelled];
+        return HttpResponse.json(cancelled);
+      }),
+    );
+    renderApp();
+    await openBoardOn(BOOKING_DATE);
+    const card = await within(board()).findByRole("article");
+    fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
+      target: { value: "Customer called" },
+    });
+    fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+    await waitFor(() => {
+      expect(boardStatus().textContent).toBe("Cancelled 09:30–10:15 Wheel alignment.");
+    });
+
+    if (changed === "date") {
+      fireEvent.change(inputByLabel("Board date"), { target: { value: "2027-07-15" } });
+    } else {
+      fireEvent.change(screen.getByLabelText("Board dealership"), {
+        target: { value: HILLTOP.id },
+      });
+    }
+    expect(boardStatus().textContent).toBe("");
+
+    if (changed === "date") {
+      fireEvent.change(inputByLabel("Board date"), { target: { value: BOOKING_DATE } });
+    } else {
+      fireEvent.change(screen.getByLabelText("Board dealership"), {
+        target: { value: RIVERSIDE.id },
+      });
+    }
+    expect(boardStatus().textContent).toBe("");
+  },
+);
