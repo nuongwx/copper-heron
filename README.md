@@ -127,7 +127,7 @@ Open the web app at http://localhost:5173 (Vite). In dev the API on :3000 serves
 pnpm verify
 ```
 
-Typecheck, lint, all tests, format check and the OpenAPI drift check (`pnpm --filter @app/api openapi:write` regenerates the document). CI runs the same on every pull request.
+Typecheck, lint, all tests, format check and two drift checks: the OpenAPI document (`pnpm --filter @app/api openapi:write` regenerates it) and the database types in `apps/api/src/db/generated.ts`, which are generated from the migrations on a throwaway Postgres (`pnpm --filter @app/api db:types` regenerates them after a migration change; it needs Docker and a built contract). CI runs the same on every pull request.
 
 | Suite                                  | What it proves                                                                                                                                                                                           |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
