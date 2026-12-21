@@ -16,6 +16,8 @@
     "race": "DATABASE_URL=${DATABASE_URL:-postgres://app:app@127.0.0.1:55432/app} tsx scripts/race.ts",
     "openapi:write": "tsx scripts/write-openapi.ts",
     "openapi:check": "tsx scripts/write-openapi.ts --check",
+    "db:types": "tsx scripts/write-db-types.ts",
+    "db:types:check": "tsx scripts/write-db-types.ts --check",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -46,6 +48,7 @@
     "@testcontainers/postgresql": "12.2.3",
     "@types/pg": "8.23.1",
     "httpyac": "6.16.7",
+    "kysely-codegen": "0.20.0",
     "tsx": "4.23.16",
     "undici": "8.14.1"
   }
