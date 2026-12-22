@@ -5,6 +5,7 @@ import {
   DayBoard,
   DayBoardQuery,
   IdempotencyKeyHeader,
+  IdInput,
   Problem,
   SlotUnavailableProblem,
 } from "@app/contract";
@@ -15,12 +16,13 @@ import { findAppointmentRow, toAppointment } from "../booking/appointment-view.j
 import { book, type BookDeps } from "../booking/book.js";
 import { cancel } from "../booking/cancel.js";
 import { loadDayBoard } from "../booking/day-board.js";
+import { readWithin } from "../db/read-within.js";
 import { problem } from "../http/problem.js";
 import { bodyProblems, lookupProblems, problemResponse } from "./problem-responses.js";
 import { requireDealershipAccess } from "./reference.js";
 
 const BookingHeaders = z.looseObject({ "idempotency-key": IdempotencyKeyHeader });
-const AppointmentParams = z.object({ id: z.uuid() });
+const AppointmentParams = z.object({ id: IdInput });
 
 export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
@@ -93,7 +95,9 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
     "/appointments/:id",
     { schema: { params: AppointmentParams, response: { 200: Appointment, ...lookupProblems } } },
     async (request) => {
-      const row = await findAppointmentRow(deps.db, request.params.id);
+      const row = await readWithin(deps.db, deps.config.readLimitMs, (trx) =>
+        findAppointmentRow(trx, request.params.id),
+      );
       if (row === undefined || !request.staff.dealershipIds.includes(row.dealership_id)) {
         throw problem("NOT_FOUND", "Appointment not found");
       }
@@ -107,10 +111,10 @@ export function registerAppointmentRoutes(app: FastifyInstance, deps: BookDeps):
     async (request) => {
       const { dealershipId, date } = request.query;
       requireDealershipAccess(request, dealershipId);
-      const board = await loadDayBoard(deps.db, {
-        dealershipId,
-        date: Temporal.PlainDate.from(date),
-      });
+      const wanted = { dealershipId, date: Temporal.PlainDate.from(date) };
+      const board = await readWithin(deps.db, deps.config.readLimitMs, (trx, renewLimit) =>
+        loadDayBoard(trx, wanted, renewLimit),
+      );
       if (board === null) throw problem("NOT_FOUND", "Dealership not found");
       return board;
     },

@@ -5,6 +5,14 @@
     "version": "0.0.0"
   },
   "components": {
+    "securitySchemes": {
+      "standInStaff": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-dev-staff-id",
+        "description": "Development stand-in for staff sign-in, which is not built yet. Send the id of a seeded staff member, for example 80000000-0000-4000-8000-000000000001. The API accepts it only in development and test, with DEV_STAND_IN_AUTH=true."
+      }
+    },
     "schemas": {}
   },
   "paths": {
@@ -28,6 +36,11 @@
     },
     "/api/dealerships": {
       "get": {
+        "security": [
+          {
+            "standInStaff": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Default Response",
@@ -263,6 +276,11 @@
             "in": "path",
             "name": "id",
             "required": true
+          }
+        ],
+        "security": [
+          {
+            "standInStaff": []
           }
         ],
         "responses": {
@@ -632,6 +650,11 @@
             "in": "path",
             "name": "id",
             "required": true
+          }
+        ],
+        "security": [
+          {
+            "standInStaff": []
           }
         ],
         "responses": {
@@ -1121,6 +1144,11 @@
             "in": "header",
             "name": "idempotency-key",
             "required": true
+          }
+        ],
+        "security": [
+          {
+            "standInStaff": []
           }
         ],
         "responses": {
@@ -1905,6 +1933,11 @@
             "required": true
           }
         ],
+        "security": [
+          {
+            "standInStaff": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Default Response",
@@ -2447,6 +2480,11 @@
             "in": "path",
             "name": "id",
             "required": true
+          }
+        ],
+        "security": [
+          {
+            "standInStaff": []
           }
         ],
         "responses": {
@@ -3077,6 +3115,11 @@
             "in": "path",
             "name": "id",
             "required": true
+          }
+        ],
+        "security": [
+          {
+            "standInStaff": []
           }
         ],
         "responses": {

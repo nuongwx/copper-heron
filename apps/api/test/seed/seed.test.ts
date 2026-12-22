@@ -357,7 +357,7 @@ describe("staff directory", () => {
     ]);
   });
 
-  it("answers in a single query", async () => {
+  it("reads the staff tables once, inside its time-limited transaction", async () => {
     await seed(t.owner.db, FRIDAY_IN_WINTER);
     const queries: string[] = [];
     const counted = new Kysely<Database>({
@@ -367,7 +367,12 @@ describe("staff directory", () => {
       },
     });
     await createStaffDirectory(counted).find(RILEY_ID);
-    expect(queries).toHaveLength(1);
+    expect(queries).toEqual([
+      "start transaction read only",
+      "select set_config('statement_timeout', $1, true)",
+      expect.stringContaining('from "staff_member"'),
+      "commit",
+    ]);
   });
 });
 

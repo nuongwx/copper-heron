@@ -95,8 +95,8 @@ async function decide(
   deadline: Deadline,
 ): Promise<CancelResult> {
   const cancelled = await cancelConfirmed(trx, cmd);
+  await deadline.applyTo(trx);
   if (cancelled !== undefined) {
-    await deadline.applyTo(trx);
     await recordCancellation(trx, deps, cmd, cancelled.dealer_group_id);
   }
   const row = await findAppointmentRow(trx, cmd.appointmentId);

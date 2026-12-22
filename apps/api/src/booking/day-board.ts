@@ -1,11 +1,13 @@
 import type { DayBoard } from "@app/contract";
 import type { Kysely } from "kysely";
+import type { RenewLimit } from "../db/read-within.js";
 import type { Database } from "../db/schema.js";
 import { selectAppointmentRows, toAppointment } from "./appointment-view.js";
 
 export async function loadDayBoard(
   db: Kysely<Database>,
   args: { dealershipId: string; date: Temporal.PlainDate },
+  renewLimit: RenewLimit,
 ): Promise<DayBoard | null> {
   const dealership = await db
     .selectFrom("dealership")
@@ -17,6 +19,7 @@ export async function loadDayBoard(
   const dayStart = args.date.toZonedDateTime({ timeZone }).toInstant().toString();
   const dayEnd = args.date.add({ days: 1 }).toZonedDateTime({ timeZone }).toInstant().toString();
 
+  await renewLimit();
   const rows = await selectAppointmentRows(db)
     .where("a.dealership_id", "=", dealership.id)
     .where("a.starts_at", ">=", dayStart)
@@ -28,6 +31,7 @@ export async function loadDayBoard(
   const bookedBays = [...new Set(rows.map((row) => row.bay_id))];
   const bookedTechnicians = [...new Set(rows.map((row) => row.technician_id))];
 
+  await renewLimit();
   const bays = await db
     .selectFrom("bay")
     .select(["id", "name"])
@@ -40,6 +44,7 @@ export async function loadDayBoard(
     .orderBy("name")
     .orderBy("id")
     .execute();
+  await renewLimit();
   const technicians = await db
     .selectFrom("technician")
     .select(["id", "display_name"])
