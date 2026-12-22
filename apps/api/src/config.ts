@@ -12,11 +12,15 @@ const flag = z
   .default("false")
   .transform((value) => value === "true");
 
+const LOOPBACK_ADDRESS = "127.0.0.1";
+
 const STAND_IN_AUTH_ENVIRONMENTS: ReadonlySet<string> = new Set(["development", "test"]);
 
 const EnvSchema = z.object({
   NODE_ENV: z.string().default("development"),
+  LISTEN_HOST: z.string().min(1).default(LOOPBACK_ADDRESS),
   PORT: z.coerce.number().int().positive().default(3000),
+  METRICS_LISTEN_HOST: z.string().min(1).default(LOOPBACK_ADDRESS),
   METRICS_PORT: z.coerce.number().int().positive().default(9464),
   DATABASE_URL: z.string().min(1),
   DEV_STAND_IN_AUTH: flag,
@@ -33,7 +37,9 @@ const EnvSchema = z.object({
 
 export interface Config {
   nodeEnv: string;
+  listenHost: string;
   port: number;
+  metricsListenHost: string;
   metricsPort: number;
   databaseUrl: string;
   devStandInAuth: boolean;
@@ -60,7 +66,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   return {
     nodeEnv: e.NODE_ENV,
+    listenHost: e.LISTEN_HOST,
     port: e.PORT,
+    metricsListenHost: e.METRICS_LISTEN_HOST,
     metricsPort: e.METRICS_PORT,
     databaseUrl: e.DATABASE_URL,
     devStandInAuth: e.DEV_STAND_IN_AUTH,
