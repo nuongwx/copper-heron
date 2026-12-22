@@ -3,6 +3,7 @@ import { useId, useRef, useState } from "react";
 import {
   dealershipOfQuery,
   dealershipsQuery,
+  isAppointment,
   isDealershipList,
   loadFailure,
 } from "../api/queries.js";
@@ -33,10 +34,15 @@ export function StaffPicker({ disabled = false }: StaffPickerProps) {
   async function switchTo(staffId: string): Promise<void> {
     latestSwitch.current += 1;
     const serial = latestSwitch.current;
-    setPendingId(staffId);
     setFailure(null);
+    if (staffId === selectedId) {
+      setPendingId(null);
+      return;
+    }
+    setPendingId(staffId);
     try {
       const visible = await queryClient.query({ ...dealershipsQuery(staffId), staleTime: 0 });
+      while (staffStore.isKept()) await staffStore.released();
       if (serial !== latestSwitch.current) return;
       const visibleIds = new Set(visible.map((dealership) => dealership.id));
       const hiddenFromStaff = (query: Query) => {
@@ -45,9 +51,14 @@ export function StaffPicker({ disabled = false }: StaffPickerProps) {
       };
       const isNewList = (query: Query) =>
         isDealershipList(query.queryKey) && query.queryKey[1] === staffId;
+      const isBookingOnShow = (query: Query) =>
+        isAppointment(query.queryKey) && query.getObserversCount() > 0;
       staffStore.select(staffId);
       queryClient.removeQueries({ predicate: hiddenFromStaff });
-      queryClient.removeQueries({ type: "inactive", predicate: (query) => !isNewList(query) });
+      queryClient.removeQueries({
+        type: "inactive",
+        predicate: (query) => !isNewList(query) && !isBookingOnShow(query),
+      });
       void queryClient.invalidateQueries({
         predicate: (query) => !isDealershipList(query.queryKey),
       });
@@ -64,7 +75,7 @@ export function StaffPicker({ disabled = false }: StaffPickerProps) {
       <label htmlFor={inputId}>Acting as</label>
       <select
         id={inputId}
-        value={pendingId ?? selectedId}
+        value={selectedId}
         disabled={disabled}
         title={disabled ? "Locked while a booking is being sent." : undefined}
         aria-describedby={failure === null ? undefined : errorId}
@@ -78,6 +89,9 @@ export function StaffPicker({ disabled = false }: StaffPickerProps) {
           </option>
         ))}
       </select>
+      <p role="status" className="hint switch-status">
+        {pendingId === null ? "" : `Switching to ${staffNameOf(pendingId)}…`}
+      </p>
       {failure !== null && (
         <p id={errorId} className="field-error">
           {failure}

@@ -199,6 +199,13 @@ export async function waitForIdle(): Promise<void> {
   });
 }
 
+export function cachedAppointmentIds(): unknown[] {
+  const queries = renderedClient?.getQueryCache().findAll({ queryKey: ["appointment"] }) ?? [];
+  return queries
+    .filter((query) => query.state.data !== undefined)
+    .map((query) => query.queryKey[1]);
+}
+
 export function renderApp(bookingTimeoutMs?: number): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

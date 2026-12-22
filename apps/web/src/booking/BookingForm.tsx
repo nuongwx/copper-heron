@@ -585,7 +585,7 @@ export function BookingForm({
 
   function onSubmit(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    void send(formState);
+    void staffStore.keepWhile(() => send(formState));
   }
 
   function pickAlternative(localStart: string): void {
@@ -594,7 +594,7 @@ export function BookingForm({
     const pickedTime = clockOf(localStart);
     update({ time: pickedTime });
     if (pickedDate !== date) onDateChange(pickedDate);
-    void send({ ...formState, date: pickedDate, time: pickedTime });
+    void staffStore.keepWhile(() => send({ ...formState, date: pickedDate, time: pickedTime }));
   }
 
   function startNewBooking(): void {

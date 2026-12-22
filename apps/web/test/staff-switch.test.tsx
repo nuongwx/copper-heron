@@ -1,5 +1,5 @@
-import type { DayBoard, Dealership } from "@app/contract";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { Appointment, DayBoard, Dealership } from "@app/contract";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
@@ -8,14 +8,19 @@ import { SEEDED_STAFF } from "../src/staff/seeded-staff.js";
 import { staffStore } from "../src/staff/staff-store.js";
 import {
   ALIGNMENT,
+  appointmentAt,
   BAYS,
+  BOOKING_DATE,
+  cachedAppointmentIds,
   DISTRICT_7,
+  fillValidBooking,
   HILLTOP,
   installScrollSpy,
   OIL,
   problemResponse,
   renderApp,
   RIVERSIDE,
+  submitBooking,
   TECHNICIANS,
   waitForIdle,
 } from "./booking-fixtures.js";
@@ -33,8 +38,23 @@ interface SeenRequest {
   url: string;
 }
 
+interface SentWrite {
+  path: string;
+  staff: string | null;
+  named: string;
+  key: string | null;
+}
+
+interface HeldWrite {
+  answer: (response: Response) => void;
+}
+
 const server = setupServer();
 let seen: SeenRequest[] = [];
+let sent: SentWrite[] = [];
+let held: HeldWrite[] = [];
+let onBoard: Appointment[] = [];
+let unwatchedFetch = globalThis.fetch;
 
 function staffOf(request: Request): string {
   const staff = request.headers.get("x-dev-staff-id") ?? "";
@@ -74,22 +94,59 @@ const staffScopedHandlers = [
       timeZone: "Europe/London",
       bays: BAYS,
       technicians: TECHNICIANS,
-      appointments: [],
+      appointments: onBoard.filter(
+        (appointment) =>
+          appointment.dealershipId === dealershipId &&
+          appointment.localStart.startsWith(search.get("date") ?? ""),
+      ),
     };
     return HttpResponse.json(board);
   }),
 ];
+
+function heldWrite(): Promise<Response> {
+  return new Promise((resolve) => {
+    held.push({ answer: resolve });
+  });
+}
+
+const heldWriteHandlers = [
+  http.post("/api/appointments", heldWrite),
+  http.post("/api/appointments/:id/cancel", heldWrite),
+];
+
+function watchWrites(): void {
+  unwatchedFetch = globalThis.fetch;
+  const passOn = unwatchedFetch;
+  globalThis.fetch = (input, init) => {
+    if (init?.method === "POST") {
+      const headers = new Headers(init.headers);
+      sent.push({
+        path: typeof input === "string" ? input : "",
+        staff: headers.get("x-dev-staff-id"),
+        named: namedStaff(),
+        key: headers.get("idempotency-key"),
+      });
+    }
+    return passOn(input, init);
+  };
+}
 
 beforeAll(() => {
   server.listen({ onUnhandledFrame: "error" });
 });
 beforeEach(() => {
   seen = [];
-  server.use(...staffScopedHandlers);
+  sent = [];
+  held = [];
+  onBoard = [];
+  server.use(...staffScopedHandlers, ...heldWriteHandlers);
+  watchWrites();
   installScrollSpy();
 });
 afterEach(() => {
   cleanup();
+  globalThis.fetch = unwatchedFetch;
   server.resetHandlers();
   inspectorStore.clear();
   staffStore.select(RILEY.id);
@@ -102,6 +159,125 @@ function dealershipPicker(): HTMLSelectElement {
   const picker = screen.getByLabelText("Dealership");
   if (!(picker instanceof HTMLSelectElement)) throw new Error("dealership picker is not a select");
   return picker;
+}
+
+function staffPicker(): HTMLSelectElement {
+  const picker = screen.getByLabelText("Acting as");
+  if (!(picker instanceof HTMLSelectElement)) throw new Error("staff picker is not a select");
+  return picker;
+}
+
+function namedStaff(): string {
+  return staffPicker().selectedOptions[0].text;
+}
+
+function chooseStaff(staffId: string): void {
+  fireEvent.change(staffPicker(), { target: { value: staffId } });
+}
+
+function switchStatus(): HTMLElement {
+  return within(screen.getByRole("banner")).getByRole("status");
+}
+
+interface HeldList {
+  release: (response?: Response) => void;
+}
+
+function holdListOf(staffId: string): HeldList {
+  let settle: (response: Response) => void = () => undefined;
+  const answer = new Promise<Response>((resolve) => {
+    settle = resolve;
+  });
+  server.use(
+    http.get("/api/dealerships", ({ request }) =>
+      request.headers.get("x-dev-staff-id") === staffId ? answer : undefined,
+    ),
+  );
+  return {
+    release: (response = HttpResponse.json(VISIBLE[staffId])) => {
+      settle(response);
+    },
+  };
+}
+
+function listAnswers(): number {
+  return inspectorStore.getSnapshot().filter((entry) => entry.path === "/api/dealerships").length;
+}
+
+async function letListArrive(list: HeldList): Promise<void> {
+  const before = listAnswers();
+  list.release();
+  await waitFor(() => {
+    expect(listAnswers()).toBe(before + 1);
+  });
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+}
+
+async function heldWrites(count: number): Promise<void> {
+  await waitFor(() => {
+    expect(held).toHaveLength(count);
+  });
+}
+
+async function expectSettledAs(staff: { id: string; name: string }): Promise<void> {
+  await waitFor(() => {
+    expect(namedStaff()).toBe(staff.name);
+    expect(switchStatus().textContent).toBe("");
+  });
+  await waitForIdle();
+  expect(namedStaff()).toBe(staff.name);
+  expect(staffStore.getSnapshot()).toBe(staff.id);
+}
+
+const riversideBooking = appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`);
+
+function answerBooked(write: HeldWrite): void {
+  onBoard = [riversideBooking];
+  write.answer(HttpResponse.json(riversideBooking, { status: 201 }));
+}
+
+function answerCancelled(write: HeldWrite, appointment = riversideBooking): void {
+  const cancelled: Appointment = { ...appointment, status: "cancelled" };
+  onBoard = [cancelled];
+  write.answer(HttpResponse.json(cancelled));
+}
+
+async function confirmCancelOnBoard(): Promise<void> {
+  const dayBoard = screen.getByRole("region", { name: "Day board" });
+  fireEvent.click(await within(dayBoard).findByRole("button", { name: "Cancel" }));
+  fireEvent.change(within(dayBoard).getByLabelText("Reason for cancelling"), {
+    target: { value: "Customer called" },
+  });
+  fireEvent.click(within(dayBoard).getByRole("button", { name: "Confirm cancel" }));
+}
+
+async function readyToBook(): Promise<void> {
+  renderApp();
+  await fillValidBooking();
+  await waitForIdle();
+}
+
+async function bookAndCancelOnBoard(): Promise<void> {
+  const already = held.length;
+  submitBooking();
+  await heldWrites(already + 1);
+  answerBooked(held[already]);
+  await screen.findByRole("group", { name: "Booking made" });
+  await waitForIdle();
+  await confirmCancelOnBoard();
+  await heldWrites(already + 2);
+  answerCancelled(held[already + 1]);
+  await within(bookingMade()).findByText("cancelled");
+  await waitForIdle();
+}
+
+function bookingMade(): HTMLElement {
+  return screen.getByRole("group", { name: "Booking made" });
+}
+
+function bookingHeadline(): string {
+  return within(screen.getByRole("region", { name: "New booking" })).getByRole("status")
+    .textContent;
 }
 
 function mentionsAny(url: string, dealerships: readonly Dealership[]): boolean {
@@ -156,4 +332,263 @@ test("a staff switch that keeps the dealership reloads its data as the new staff
   await waitForIdle();
   expect(dealershipPicker().value).toBe(RIVERSIDE.id);
   expect(inspectorStore.getSnapshot().filter((entry) => entry.status !== 200)).toEqual([]);
+});
+
+test("a booking pressed while a switch loads is sent as the person the page names", async () => {
+  await readyToBook();
+  const sam = holdListOf(SAM.id);
+
+  chooseStaff(SAM.id);
+  submitBooking();
+
+  await heldWrites(1);
+  expect(sent).toMatchObject([{ path: "/api/appointments", staff: RILEY.id, named: "Riley" }]);
+  expect(namedStaff()).toBe("Riley");
+  expect(switchStatus().textContent).toBe("Switching to Sam…");
+
+  answerBooked(held[0]);
+  await screen.findByRole("group", { name: "Booking made" });
+  expect(namedStaff()).toBe("Riley");
+  sam.release();
+  await expectSettledAs(SAM);
+});
+
+test("the switch text appears inside a live region that was already on the page", async () => {
+  await readyToBook();
+  const region = switchStatus();
+  expect(region.textContent).toBe("");
+  const sam = holdListOf(SAM.id);
+
+  chooseStaff(SAM.id);
+
+  expect(switchStatus()).toBe(region);
+  expect(region.textContent).toBe("Switching to Sam…");
+  sam.release();
+  await expectSettledAs(SAM);
+  expect(switchStatus()).toBe(region);
+});
+
+test("a cancel confirmed while a switch loads is sent as the person the page names", async () => {
+  onBoard = [riversideBooking];
+  await readyToBook();
+  const sam = holdListOf(SAM.id);
+
+  chooseStaff(SAM.id);
+  await confirmCancelOnBoard();
+
+  await heldWrites(1);
+  expect(sent).toMatchObject([
+    {
+      path: `/api/appointments/${riversideBooking.id}/cancel`,
+      staff: RILEY.id,
+      named: "Riley",
+    },
+  ]);
+  expect(switchStatus().textContent).toBe("Switching to Sam…");
+
+  answerCancelled(held[0]);
+  sam.release();
+  await expectSettledAs(SAM);
+});
+
+test("a switch that fails stays on the old person and says why", async () => {
+  await readyToBook();
+  const sam = holdListOf(SAM.id);
+  chooseStaff(SAM.id);
+  expect(namedStaff()).toBe("Riley");
+  expect(switchStatus().textContent).toBe("Switching to Sam…");
+
+  sam.release(problemResponse(503, "BUSY"));
+
+  expect(await screen.findByText("Could not switch to Sam. The server answered 503.")).toBeTruthy();
+  await expectSettledAs(RILEY);
+  submitBooking();
+  await heldWrites(1);
+  expect(sent).toMatchObject([{ staff: RILEY.id, named: "Riley" }]);
+  answerBooked(held[0]);
+  await screen.findByRole("group", { name: "Booking made" });
+});
+
+test.each([
+  { order: "in order", first: SAM, second: LINH, afterFirst: RILEY },
+  { order: "out of order", first: LINH, second: SAM, afterFirst: LINH },
+])(
+  "of two quick switches only the last one wins, answers arriving $order",
+  async ({ first, second, afterFirst }) => {
+    await readyToBook();
+    const lists = { [SAM.id]: holdListOf(SAM.id), [LINH.id]: holdListOf(LINH.id) };
+    seen = [];
+
+    chooseStaff(SAM.id);
+    expect(namedStaff()).toBe("Riley");
+    expect(switchStatus().textContent).toBe("Switching to Sam…");
+    chooseStaff(LINH.id);
+    expect(namedStaff()).toBe("Riley");
+    expect(switchStatus().textContent).toBe("Switching to Linh…");
+
+    await letListArrive(lists[first.id]);
+    expect(namedStaff()).toBe(afterFirst.name);
+    expect(staffStore.getSnapshot()).toBe(afterFirst.id);
+    await screen.findByRole("option", { name: "Wheel alignment" });
+    submitBooking();
+    await heldWrites(1);
+    expect(sent).toMatchObject([{ staff: afterFirst.id, named: afterFirst.name }]);
+    held[0].answer(problemResponse(503, "BUSY"));
+
+    await letListArrive(lists[second.id]);
+    await expectSettledAs(LINH);
+    expect(dealershipPicker().value).toBe(DISTRICT_7.id);
+    const loadedAs = seen
+      .filter((request) => request.url !== "/api/dealerships")
+      .map((request) => request.staff);
+    expect(loadedAs).not.toContain(SAM.id);
+    expect(loadedAs.at(-1)).toBe(LINH.id);
+  },
+);
+
+test("choosing the current person again drops the switch that is loading", async () => {
+  await readyToBook();
+  const sam = holdListOf(SAM.id);
+  seen = [];
+  chooseStaff(SAM.id);
+  expect(switchStatus().textContent).toBe("Switching to Sam…");
+
+  chooseStaff(RILEY.id);
+
+  expect(namedStaff()).toBe("Riley");
+  expect(switchStatus().textContent).toBe("");
+  await letListArrive(sam);
+  await expectSettledAs(RILEY);
+  expect(seen).toEqual([]);
+  submitBooking();
+  await heldWrites(1);
+  expect(sent).toMatchObject([{ staff: RILEY.id, named: "Riley" }]);
+  answerBooked(held[0]);
+  await screen.findByRole("group", { name: "Booking made" });
+});
+
+test("a switch that loads during a booking waits for it, the resend included", async () => {
+  await readyToBook();
+  const sam = holdListOf(SAM.id);
+  chooseStaff(SAM.id);
+  submitBooking();
+  await heldWrites(1);
+
+  await letListArrive(sam);
+  held[0].answer(HttpResponse.error());
+  await heldWrites(2);
+
+  expect(sent).toMatchObject([
+    { staff: RILEY.id, named: "Riley" },
+    { staff: RILEY.id, named: "Riley" },
+  ]);
+  expect(sent[1].key).toBe(sent[0].key);
+  expect(namedStaff()).toBe("Riley");
+  expect(switchStatus().textContent).toBe("Switching to Sam…");
+  expect(bookingHeadline()).toContain("retrying as Riley");
+
+  answerBooked(held[1]);
+  await expectSettledAs(SAM);
+  expect(within(bookingMade()).getByText("confirmed")).toBeTruthy();
+});
+
+test("a switch that loads during a cancel waits for its answer", async () => {
+  onBoard = [riversideBooking];
+  await readyToBook();
+  const linh = holdListOf(LINH.id);
+  chooseStaff(LINH.id);
+  await confirmCancelOnBoard();
+  await heldWrites(1);
+
+  await letListArrive(linh);
+  expect(namedStaff()).toBe("Riley");
+  expect(switchStatus().textContent).toBe("Switching to Linh…");
+
+  answerCancelled(held[0]);
+  await expectSettledAs(LINH);
+  expect(cachedAppointmentIds()).toEqual([]);
+});
+
+test("a switch that loads during a race waits for its bookings", async () => {
+  await readyToBook();
+  const sam = holdListOf(SAM.id);
+  chooseStaff(SAM.id);
+  fireEvent.change(screen.getByLabelText("Number of requests"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run race" }));
+  await heldWrites(2);
+
+  await letListArrive(sam);
+  expect(namedStaff()).toBe("Riley");
+  expect(sent).toMatchObject([
+    { staff: RILEY.id, named: "Riley" },
+    { staff: RILEY.id, named: "Riley" },
+  ]);
+
+  for (const write of held) write.answer(problemResponse(503, "BUSY"));
+  await expectSettledAs(SAM);
+});
+
+test("a cancelled booking stays cancelled in its confirmation after a switch", async () => {
+  await readyToBook();
+  await bookAndCancelOnBoard();
+
+  chooseStaff(SAM.id);
+  await waitFor(() => {
+    expect(staffStore.getSnapshot()).toBe(SAM.id);
+  });
+  await waitForIdle();
+
+  expect(within(bookingMade()).getByText("cancelled")).toBeTruthy();
+  expect(bookingHeadline()).toBe("Cancelled 09:30–10:15 on 2027-07-14.");
+});
+
+test("a cancel answered while a switch waits for it still shows in the confirmation", async () => {
+  await readyToBook();
+  submitBooking();
+  await heldWrites(1);
+  answerBooked(held[0]);
+  await screen.findByRole("group", { name: "Booking made" });
+  await waitForIdle();
+  const sam = holdListOf(SAM.id);
+  chooseStaff(SAM.id);
+  await confirmCancelOnBoard();
+  await heldWrites(2);
+  await letListArrive(sam);
+
+  answerCancelled(held[1]);
+  await expectSettledAs(SAM);
+
+  expect(within(bookingMade()).getByText("cancelled")).toBeTruthy();
+  expect(bookingHeadline()).toBe("Cancelled 09:30–10:15 on 2027-07-14.");
+});
+
+test("a switch to someone who cannot see the dealership keeps no other booking of it cached", async () => {
+  const earlier = appointmentAt(`${BOOKING_DATE}T11:00`, `${BOOKING_DATE}T11:45`, {
+    id: "a0000000-0000-4000-8000-000000000002",
+    contact: { name: "Kim Earlier", email: "kim@example.test", phone: null },
+  });
+  onBoard = [earlier];
+  await readyToBook();
+  await confirmCancelOnBoard();
+  await heldWrites(1);
+  answerCancelled(held[0], earlier);
+  await waitFor(() => {
+    expect(cachedAppointmentIds()).toEqual([earlier.id]);
+  });
+  await waitForIdle();
+  await bookAndCancelOnBoard();
+  expect(cachedAppointmentIds()).toContain(earlier.id);
+  seen = [];
+
+  chooseStaff(LINH.id);
+  await waitFor(() => {
+    expect(staffStore.getSnapshot()).toBe(LINH.id);
+  });
+  await waitForIdle();
+
+  expect(cachedAppointmentIds()).not.toContain(earlier.id);
+  expect(bookingMade().textContent).not.toContain("Jo Bloggs");
+  expect(within(bookingMade()).getByText("cancelled")).toBeTruthy();
+  expect(bookingHeadline()).toBe("Cancelled 09:30–10:15 on 2027-07-14.");
+  expect(seen.filter((request) => mentionsAny(request.url, [RIVERSIDE, HILLTOP]))).toEqual([]);
 });

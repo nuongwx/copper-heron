@@ -18,6 +18,7 @@ import {
   refreshBookings,
   serviceTypesQuery,
 } from "../api/queries.js";
+import { staffStore } from "../staff/staff-store.js";
 import { DATE_PLACEHOLDER, dateProblemOf } from "../time/local-input.js";
 import { clockAt, clockOf, datePartOf, localRange, minutesOf } from "../time/local-values.js";
 
@@ -296,7 +297,7 @@ function CancelControl({ appointment, label, onDone }: CancelControlProps) {
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        void confirm();
+        void staffStore.keepWhile(confirm);
       }}
     >
       <label htmlFor={reasonId}>Reason for cancelling</label>
