@@ -75,7 +75,7 @@ export function startTelemetry(config: Config, overrides: TelemetryOverrides = {
     spanProcessors: [spanProcessorFor(overrides)],
     metricReaders: [
       new PrometheusExporter({
-        host: "0.0.0.0",
+        host: config.metricsListenHost,
         port: metricsPort,
       }),
     ],

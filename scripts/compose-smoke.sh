@@ -16,7 +16,14 @@ compose() {
   docker compose --project-name "$PROJECT" "$@"
 }
 
+show_containers() {
+  compose ps --all >&2 || true
+  compose logs --timestamps --tail 200 >&2 || true
+}
+
 teardown() {
+  local status=$?
+  ((status == 0)) || show_containers
   compose down -v
   rm -rf "$workdir"
 }
@@ -24,8 +31,6 @@ trap teardown EXIT
 
 fail() {
   echo "FAIL: $*" >&2
-  compose ps >&2 || true
-  compose logs --tail 40 >&2 || true
   exit 1
 }
 
