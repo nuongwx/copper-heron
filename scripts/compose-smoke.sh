@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 readonly API=http://127.0.0.1:3000
 readonly PROMETHEUS=http://127.0.0.1:9090
 readonly JAEGER=http://127.0.0.1:16686
+readonly CURL_LIMIT_SECONDS=5
 readonly PROJECT=booking-scheduler-smoke
 
 workdir=$(mktemp -d)
@@ -13,7 +14,19 @@ readonly workdir
 readonly health_headers="$workdir/health-headers"
 
 compose() {
-  docker compose --project-name "$PROJECT" "$@"
+  docker compose --project-name "$PROJECT" "$@" &
+  wait "$!"
+}
+
+curl() {
+  command curl --max-time "$CURL_LIMIT_SECONDS" "$@"
+}
+
+stop_background_jobs() {
+  local pid
+  for pid in $(jobs -p); do
+    kill "$pid" 2>/dev/null || true
+  done
 }
 
 show_containers() {
@@ -23,11 +36,15 @@ show_containers() {
 
 teardown() {
   local status=$?
+  trap '' INT TERM
   ((status == 0)) || show_containers
+  stop_background_jobs
   compose down -v
   rm -rf "$workdir"
 }
 trap teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
   echo "FAIL: $*" >&2
