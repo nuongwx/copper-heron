@@ -117,11 +117,11 @@ function minuteOfDay(time: Temporal.PlainTime): number {
   return time.hour * 60 + time.minute;
 }
 
-function gridMinutes(hours: OpeningHours, slotMinutes: number, durationMinutes: number): number[] {
+function gridMinutes(hours: OpeningHours, slotMinutes: number): number[] {
   const first = Math.ceil(minuteOfDay(hours.opens) / slotMinutes) * slotMinutes;
-  const last = minuteOfDay(hours.closes) - durationMinutes;
+  const closes = minuteOfDay(hours.closes);
   const minutes: number[] = [];
-  for (let minute = first; minute <= last; minute += slotMinutes) minutes.push(minute);
+  for (let minute = first; minute < closes; minute += slotMinutes) minutes.push(minute);
   return minutes;
 }
 
@@ -144,7 +144,7 @@ export function freeStarts(input: FreeStartsInput): FreeStart[] {
   const { hours } = input;
   if (hours === null) return [];
   if (Temporal.PlainDate.compare(input.date, input.latestDate) > 0) return [];
-  return gridMinutes(hours, input.slotMinutes, input.durationMinutes).flatMap((minute) => {
+  return gridMinutes(hours, input.slotMinutes).flatMap((minute) => {
     const start = startAt(input, hours, minute);
     return start === null ? [] : [start];
   });

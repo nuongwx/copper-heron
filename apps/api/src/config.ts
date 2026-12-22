@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { READ_LIMIT_MS } from "./db/read-within.js";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -40,6 +41,7 @@ export interface Config {
   serverTiming: boolean;
   bookingDeadlineMs: number;
   lockWaitMs: number;
+  readLimitMs: number;
   candidateCap: number;
   dbPoolMax: number;
   dbConnectTimeoutMs: number;
@@ -67,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     serverTiming: e.SERVER_TIMING,
     bookingDeadlineMs: e.BOOKING_DEADLINE_MS,
     lockWaitMs: e.LOCK_WAIT_MS,
+    readLimitMs: READ_LIMIT_MS,
     candidateCap: e.CANDIDATE_CAP,
     dbPoolMax: e.DB_POOL_MAX,
     dbConnectTimeoutMs: e.DB_CONNECT_TIMEOUT_MS,

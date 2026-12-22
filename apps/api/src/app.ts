@@ -79,8 +79,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { db } = deps;
   if (db !== null) {
     const apiRoutes: FastifyPluginCallback = (api, _opts, done) => {
-      registerReferenceRoutes(api, db);
-      registerAvailabilityRoutes(api, db, deps.clock);
+      registerReferenceRoutes(api, db, config.readLimitMs);
+      registerAvailabilityRoutes(api, { db, clock: deps.clock, config });
       registerAppointmentRoutes(api, { db, clock: deps.clock, config, random: deps.random });
       done();
     };

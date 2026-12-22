@@ -1,5 +1,6 @@
 import { sql, type Kysely } from "kysely";
 import { parseDbInstant } from "../db/pool.js";
+import type { RenewLimit } from "../db/read-within.js";
 import { LIVE_STATUSES, type Database } from "../db/schema.js";
 import type { DayResources, Interval, OpeningHours } from "./day-model.js";
 
@@ -192,6 +193,7 @@ async function dayResources(
   db: Kysely<Database>,
   offered: { dealership: DayDealership; serviceType: DayServiceType },
   date: Temporal.PlainDate,
+  renewLimit: RenewLimit | undefined,
 ): Promise<DayResources> {
   const { dealership, serviceType } = offered;
   const day: DayBounds = {
@@ -199,9 +201,13 @@ async function dayResources(
     dayStart: date.toZonedDateTime(dealership.timeZone).toInstant().toString(),
     dayEnd: date.add({ days: 1 }).toZonedDateTime(dealership.timeZone).toInstant().toString(),
   };
+  await renewLimit?.();
   const bays = await capableBays(db, dealership.id, serviceType.bayTypeId);
+  await renewLimit?.();
   const technicians = await qualifiedTechnicians(db, dealership.id, serviceType.skillId, date);
+  await renewLimit?.();
   const appointments = await liveAppointments(db, day);
+  await renewLimit?.();
   const blocked = await blockedTime(db, day);
   const busy: DayResources["busy"] = appointments.flatMap((a) => {
     const span = { from: parseDbInstant(a.starts_at), to: parseDbInstant(a.ends_at) };
@@ -243,10 +249,12 @@ export async function liveBookingsOfVehicle(
 export async function loadDayResources(
   db: Kysely<Database>,
   args: { dealershipId: string; serviceTypeId: string; date: Temporal.PlainDate },
+  renewLimit?: RenewLimit,
 ): Promise<DayContext | null> {
   const offered = await findOffered(db, args.dealershipId, args.serviceTypeId);
   if (offered === null) return null;
+  await renewLimit?.();
   const hours = await openingHours(db, args.dealershipId, args.date);
-  const res = await dayResources(db, offered, args.date);
+  const res = await dayResources(db, offered, args.date, renewLimit);
   return { ...offered, hours, res };
 }

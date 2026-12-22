@@ -327,6 +327,7 @@ async function insertFirstFree(
           })
           .returning("id")
           .executeTakeFirstOrThrow();
+        await run.deadline.applyTo(trx);
         await candidate.releaseSavepoint("candidate").execute();
         span.setAttribute("outcome", "created");
         return { kind: "placed", appointmentId: row.id, pair };
@@ -416,6 +417,7 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
     }),
     run.deadline,
   );
+  await run.deadline.applyTo(trx);
   const { customerId } = await findOrCreateCustomer(trx, {
     dealerGroupId,
     contact: request.contact,
@@ -433,6 +435,7 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
   const knownVehicleId = vehicle.created ? null : vehicle.vehicleId;
   if (knownVehicleId !== null) {
     await lockVehicle(trx, run, knownVehicleId);
+    await run.deadline.applyTo(trx);
     if (await vehicleBusy(trx, knownVehicleId, slot)) {
       return { kind: "refused", reason: classifyRefusal(null, true), vehicleId: knownVehicleId };
     }
@@ -573,6 +576,7 @@ async function decide(trx: Trx, run: Run): Promise<Answer> {
   const { staff, request } = run.cmd;
   await run.deadline.applyTo(trx);
   const claimed = await waitForLock("idempotency", () => claimKey(trx, run));
+  await run.deadline.applyTo(trx);
   if (!claimed) return replayStored(trx, run);
 
   if (!staff.dealershipIds.includes(request.dealershipId)) {

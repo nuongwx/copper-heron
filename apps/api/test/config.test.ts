@@ -38,6 +38,7 @@ describe("loadConfig", () => {
       serverTiming: false,
       bookingDeadlineMs: 5000,
       lockWaitMs: 2000,
+      readLimitMs: 5000,
       candidateCap: 24,
       dbPoolMax: 20,
       dbConnectTimeoutMs: 2000,
