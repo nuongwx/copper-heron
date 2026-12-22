@@ -33,6 +33,7 @@ export function isLocalDate(value: string): boolean {
 }
 
 const DEALERSHIPS = "dealerships";
+const APPOINTMENT = "appointment";
 const DEALERSHIP_SCOPED: ReadonlySet<unknown> = new Set([
   "service-types",
   "availability",
@@ -49,6 +50,10 @@ export function dealershipsQuery(staffId: string) {
 
 export function isDealershipList(queryKey: readonly unknown[]): boolean {
   return queryKey[0] === DEALERSHIPS;
+}
+
+export function isAppointment(queryKey: readonly unknown[]): boolean {
+  return queryKey[0] === APPOINTMENT;
 }
 
 export function dealershipOfQuery(queryKey: readonly unknown[]): string | null {
@@ -92,7 +97,7 @@ export function dayBoardQuery(dealershipId: string, date: string) {
 
 export function appointmentQuery(appointmentId: string) {
   return queryOptions({
-    queryKey: ["appointment", appointmentId],
+    queryKey: [APPOINTMENT, appointmentId],
     queryFn: () =>
       load({
         method: "GET",

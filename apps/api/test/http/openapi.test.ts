@@ -18,11 +18,18 @@ const ResponseObject = z.looseObject({
   content: z.record(z.string(), z.looseObject({ schema: BodySchema })).optional(),
 });
 
+const Operation = z.looseObject({
+  responses: z.record(z.string(), ResponseObject),
+  security: z.array(z.record(z.string(), z.array(z.string()))).optional(),
+  parameters: z.array(z.looseObject({ name: z.string(), in: z.string() })).optional(),
+});
+
 const OpenApiDocument = z.looseObject({
-  paths: z.record(
-    z.string(),
-    z.record(z.string(), z.looseObject({ responses: z.record(z.string(), ResponseObject) })),
-  ),
+  paths: z.record(z.string(), z.record(z.string(), Operation)),
+  security: z.unknown().optional(),
+  components: z.looseObject({
+    securitySchemes: z.record(z.string(), z.looseObject({ description: z.string() })).optional(),
+  }),
 });
 
 type OpenApiDocument = z.infer<typeof OpenApiDocument>;
@@ -54,6 +61,8 @@ beforeAll(async () => {
     DATABASE_URL: "postgres://openapi@127.0.0.1:1/openapi",
     REQUEST_HASH_SECRET: "openapi",
     LOG_LEVEL: "silent",
+    NODE_ENV: "test",
+    DEV_STAND_IN_AUTH: "true",
   });
   pool = createPool(config.databaseUrl, { max: 1, connectionTimeoutMillis: 1 });
   app = await buildApp({
@@ -85,6 +94,14 @@ function operation(method: string, path: string) {
   const found = entry(entry(document.paths, path), method);
   if (found === undefined) throw new Error(`${method.toUpperCase()} ${path} is not documented`);
   return found;
+}
+
+function operationsUnder(prefix: string) {
+  return Object.entries(document.paths)
+    .filter(([path]) => path.startsWith(prefix))
+    .flatMap(([path, methods]) =>
+      Object.entries(methods).map(([method, op]) => ({ path, method, op })),
+    );
 }
 
 describe("OpenAPI error responses", () => {
@@ -129,14 +146,48 @@ describe("OpenAPI error responses", () => {
   });
 
   it("lists 401 on every /api operation", () => {
-    const apiOperations = Object.entries(document.paths)
-      .filter(([path]) => path.startsWith("/api/"))
-      .flatMap(([path, methods]) =>
-        Object.entries(methods).map(([method, op]) => ({ path, method, op })),
-      );
+    const apiOperations = operationsUnder("/api/");
     expect(apiOperations.length).toBe(expectedProblems.length);
     for (const { path, method, op } of apiOperations) {
       expect(Object.keys(op.responses), `${method} ${path}`).toContain("401");
     }
   });
+});
+
+describe("the development stand-in staff header", () => {
+  const STAFF_HEADER = "x-dev-staff-id";
+  const requirement = [{ standInStaff: [] }];
+
+  it("is declared as a header key that says it is a development stand-in", () => {
+    const scheme = entry(document.components.securitySchemes, "standInStaff");
+    expect(scheme).toMatchObject({ type: "apiKey", in: "header", name: STAFF_HEADER });
+    expect(scheme?.description).toMatch(/development stand-in/i);
+  });
+
+  it("is required by every /api operation", () => {
+    const apiOperations = operationsUnder("/api/");
+    expect(apiOperations.length).toBe(expectedProblems.length);
+    for (const { path, method, op } of apiOperations) {
+      expect(op.security, `${method} ${path}`).toEqual(requirement);
+    }
+  });
+
+  it("is not asked for by /health and /ready", () => {
+    expect(document.security).toBeUndefined();
+    for (const path of ["/health", "/ready"]) {
+      const { security, parameters } = operation("get", path);
+      expect(security, path).toBeUndefined();
+      expect(parameters, path).toBeUndefined();
+    }
+  });
+
+  it.each(expectedProblems)(
+    "%s %s answers 401 and not 400 without a usable header",
+    async (method, path) => {
+      const request = { method: method === "get" ? "GET" : "POST", url: path } as const;
+      const missing = await app.inject(request);
+      const malformed = await app.inject({ ...request, headers: { [STAFF_HEADER]: "not-an-id" } });
+      expect([missing.statusCode, malformed.statusCode]).toEqual([401, 401]);
+    },
+  );
 });

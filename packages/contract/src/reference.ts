@@ -78,6 +78,8 @@ export const LocalDateTime = checkedBy(localDateTimeProblem);
 
 export const Instant = z.iso.datetime();
 
+export const IdInput = z.uuid().toLowerCase();
+
 export const Dealership = z.object({
   id: z.uuid(),
   name: z.string(),

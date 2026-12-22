@@ -83,6 +83,23 @@ test("a new row while scrolled away shows a cue that returns to the top and clea
   expect(newRequestsCue()).toBeNull();
 });
 
+test("activating the cue moves focus to the request list", () => {
+  render(<InspectorList />);
+  record("/api/1");
+  const { list, moveTo } = scrollableList();
+  moveTo(120);
+  fireEvent.scroll(list);
+  record("/api/2");
+  const cue = screen.getByRole("button", { name: "New requests" });
+  cue.focus();
+  expect(document.activeElement).toBe(cue);
+
+  fireEvent.click(cue);
+
+  expect(newRequestsCue()).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("list", { name: "Requests" }));
+});
+
 test("scrolling back to the top or clearing the list removes the cue", () => {
   render(<InspectorList />);
   record("/api/1");

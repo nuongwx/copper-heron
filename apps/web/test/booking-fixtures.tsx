@@ -1,6 +1,13 @@
 import type { Appointment, DayBoard, Dealership, ServiceType } from "@app/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, type RenderResult } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { expect, vi, type Mock } from "vitest";
 import { App } from "../src/App.js";
@@ -199,6 +206,18 @@ export async function waitForIdle(): Promise<void> {
   });
 }
 
+export function cachedAppointmentIds(): unknown[] {
+  const queries = renderedClient?.getQueryCache().findAll({ queryKey: ["appointment"] }) ?? [];
+  return queries
+    .filter((query) => query.state.data !== undefined)
+    .map((query) => query.queryKey[1]);
+}
+
+export function everythingCached(): string {
+  const queries = renderedClient?.getQueryCache().getAll() ?? [];
+  return JSON.stringify(queries.map((query) => query.state.data));
+}
+
 export function renderApp(bookingTimeoutMs?: number): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -280,4 +299,20 @@ export function installScrollSpy(): Mock<(arg?: boolean | ScrollIntoViewOptions)
   const spy = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
   Element.prototype.scrollIntoView = spy;
   return spy;
+}
+
+export function cancelDialog(): HTMLElement {
+  return screen.getByRole("dialog");
+}
+
+export function openCancelDialog(
+  card: HTMLElement = screen.getByRole("region", { name: "Day board" }),
+): HTMLElement {
+  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+  return cancelDialog();
+}
+
+export function confirmCancel(reason: string): void {
+  fireEvent.change(inputByLabel("Reason for cancelling"), { target: { value: reason } });
+  fireEvent.click(within(cancelDialog()).getByRole("button", { name: "Confirm cancel" }));
 }

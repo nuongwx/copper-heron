@@ -250,7 +250,10 @@ describe("alternatives on refusal", () => {
     );
   });
 
-  it("a timeout while searching still answers the refusal with what was found", async () => {
+  it.each([
+    ["with time left", TIME_LEFT_MS],
+    ["at the end of the time budget", 0],
+  ])("a search cut off %s still answers the refusal with what was found", async (_when, leftMs) => {
     clock.set(`${WEDNESDAY}T14:00:00Z`);
     const config = configWith({
       BOOKING_DEADLINE_MS: String(PATIENT_MS),
@@ -272,6 +275,7 @@ describe("alternatives on refusal", () => {
     const stallSecondSearchDay = onOpeningHoursRead((read) => {
       if (read === 3) monotonic.set(PATIENT_MS - TIME_LEFT_MS);
       if (read !== 4) return false;
+      monotonic.set(PATIENT_MS - leftMs);
       sleeps += 1;
       return true;
     });
@@ -299,6 +303,9 @@ describe("alternatives on refusal", () => {
       .executeTakeFirstOrThrow();
     expect(stored.response_status).toBe(409);
     expect(JSON.parse(stored.body)).toEqual(result.body);
+    const replay = await book({ db: t.app.db, clock, config, random: () => 0.1 }, refused);
+    expect(replay).toMatchObject({ status: 409, replayed: true });
+    expect(JSON.stringify(replay.body)).toBe(JSON.stringify(result.body));
   });
 });
 

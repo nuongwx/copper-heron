@@ -29,15 +29,22 @@ describe("loadConfig", () => {
     expect(config.devStandInAuth).toBe(true);
   });
 
+  it.each(["LISTEN_HOST", "METRICS_LISTEN_HOST"])("refuses an empty %s", (name) => {
+    expect(() => loadConfig({ ...base, [name]: "" })).toThrow(ConfigError);
+  });
+
   it("applies defaults", () => {
     const config = loadConfig(base);
     expect(config).toMatchObject({
+      listenHost: "127.0.0.1",
       port: 3000,
+      metricsListenHost: "127.0.0.1",
       metricsPort: 9464,
       devStandInAuth: false,
       serverTiming: false,
       bookingDeadlineMs: 5000,
       lockWaitMs: 2000,
+      readLimitMs: 5000,
       candidateCap: 24,
       dbPoolMax: 20,
       dbConnectTimeoutMs: 2000,

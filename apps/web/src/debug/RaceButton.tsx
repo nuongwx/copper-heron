@@ -8,6 +8,7 @@ import {
   refreshBookings,
   serviceTypesQuery,
 } from "../api/queries.js";
+import { staffStore } from "../staff/staff-store.js";
 import { clockOf, datePartOf } from "../time/local-values.js";
 import {
   isRaceSize,
@@ -143,7 +144,7 @@ export function RaceButton({ target }: RaceButtonProps) {
           className="primary"
           disabled={!ready || !sizeValid || busy}
           onClick={() => {
-            if (ready && sizeValid) void run(target, n);
+            if (ready && sizeValid) void staffStore.keepWhile(() => run(target, n));
           }}
         >
           Run race

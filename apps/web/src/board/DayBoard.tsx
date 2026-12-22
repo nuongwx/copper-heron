@@ -1,25 +1,23 @@
-import {
+import type {
   Appointment,
-  CancelRequest,
-  type Availability,
-  type DayBoard as DayBoardData,
-  type Dealership,
-  type ServiceType,
+  Availability,
+  DayBoard as DayBoardData,
+  Dealership,
+  ServiceType,
 } from "@app/contract";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
-import { apiFetch } from "../api/client.js";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { flushSync } from "react-dom";
 import {
-  appointmentQuery,
   availabilityQuery,
   dayBoardQuery,
   isLocalDate,
   loadFailure,
-  refreshBookings,
   serviceTypesQuery,
 } from "../api/queries.js";
 import { DATE_PLACEHOLDER, dateProblemOf } from "../time/local-input.js";
 import { clockAt, clockOf, datePartOf, localRange, minutesOf } from "../time/local-values.js";
+import { CancelDialog } from "./CancelDialog.js";
 
 type Axis = "bay" | "technician";
 
@@ -29,11 +27,6 @@ interface Column {
 }
 
 const CANCELLABLE_STATUS = "confirmed";
-const LIVE_STATUSES: ReadonlySet<Appointment["status"]> = new Set([
-  "confirmed",
-  "arrived",
-  "completed",
-]);
 const MINUTES_PER_DAY = 24 * 60;
 const FALLBACK_SLOT_MINUTES = 15;
 
@@ -44,20 +37,16 @@ interface Span {
 
 interface Placed {
   appointment: Appointment;
+  minutes: number;
   firstRow: number;
   endRow: number;
 }
 
-interface ColumnLayout {
-  laneCount: number;
-  startingAt: Map<string, Placed>;
-  covered: Set<string>;
-  lanesInRow: Map<number, number>;
-}
-
-interface LaneCell {
-  lane: number;
-  colSpan: number;
+interface CardCell {
+  id: string;
+  firstRow: number;
+  endRow: number;
+  cards: Placed[];
 }
 
 interface BoardAnnouncement {
@@ -80,6 +69,10 @@ function columnIdOf(appointment: Appointment, axis: Axis): string {
 
 function otherResourceOf(appointment: Appointment, axis: Axis): string {
   return axis === "bay" ? appointment.technician.displayName : appointment.bay.name;
+}
+
+function isCancelled(appointment: Appointment): boolean {
+  return appointment.status === "cancelled";
 }
 
 function spanOf(appointment: Appointment, date: string): Span {
@@ -135,233 +128,95 @@ function boardRowsOf(
   return drawn === null ? [] : gridRowsOf(drawn, slotMinutes);
 }
 
-function cellKeyOf(row: number, lane: number): string {
-  return `${String(row)}:${String(lane)}`;
-}
-
-function liveFirst(a: Appointment, b: Appointment): number {
-  return Number(LIVE_STATUSES.has(b.status)) - Number(LIVE_STATUSES.has(a.status));
-}
-
-function layoutOf(
+function cardCellsOf(
   appointments: readonly Appointment[],
   date: string,
   firstRowMinute: number,
   slotMinutes: number,
-): ColumnLayout {
+): CardCell[] {
   const placed = appointments
     .map((appointment) => {
       const span = spanOf(appointment, date);
       const firstRow = Math.floor((span.start - firstRowMinute) / slotMinutes);
       const endRow = Math.max(firstRow + 1, Math.ceil((span.end - firstRowMinute) / slotMinutes));
-      return { appointment, firstRow, endRow };
+      return { appointment, minutes: span.end - span.start, firstRow, endRow };
     })
     .sort(
       (a, b) =>
-        a.firstRow - b.firstRow || liveFirst(a.appointment, b.appointment) || a.endRow - b.endRow,
+        a.appointment.localStart.localeCompare(b.appointment.localStart) || a.endRow - b.endRow,
     );
-  const laneEnds: number[] = [];
-  const startingAt = new Map<string, Placed>();
-  const covered = new Set<string>();
-  const lanesInRow = new Map<number, number>();
-  let group = { firstRow: 0, endRow: 0, lanes: 0 };
-  const closeGroup = () => {
-    for (let row = group.firstRow; row < group.endRow; row += 1) lanesInRow.set(row, group.lanes);
-  };
+  const cells: CardCell[] = [];
   for (const entry of placed) {
-    if (entry.firstRow >= group.endRow) {
-      closeGroup();
-      group = { firstRow: entry.firstRow, endRow: entry.endRow, lanes: 0 };
-    }
-    const freeLane = laneEnds.findIndex((laneEnd) => laneEnd <= entry.firstRow);
-    const lane = freeLane === -1 ? laneEnds.length : freeLane;
-    laneEnds[lane] = entry.endRow;
-    group = {
-      ...group,
-      endRow: Math.max(group.endRow, entry.endRow),
-      lanes: Math.max(group.lanes, lane + 1),
-    };
-    startingAt.set(cellKeyOf(entry.firstRow, lane), entry);
-    for (let row = entry.firstRow + 1; row < entry.endRow; row += 1) {
-      covered.add(cellKeyOf(row, lane));
-    }
-  }
-  closeGroup();
-  return { laneCount: Math.max(1, laneEnds.length), startingAt, covered, lanesInRow };
-}
-
-function laneCellsOf(layout: ColumnLayout | undefined, row: number): LaneCell[] {
-  const laneCount = layout?.laneCount ?? 1;
-  const used = layout?.lanesInRow.get(row) ?? 1;
-  return Array.from({ length: used }, (_, lane) => ({
-    lane,
-    colSpan: lane === used - 1 ? laneCount - lane : 1,
-  }));
-}
-
-function spanOrUndefined(span: number): number | undefined {
-  return span > 1 ? span : undefined;
-}
-
-function cancelFailure(status: number): string {
-  if (status === 0) return "No answer from the server. The board has been refreshed: check it.";
-  if (status === 409) return "This appointment has already changed. The board has been refreshed.";
-  if (status === 404) return "This appointment was not found.";
-  if (status === 503) return "Busy, try again.";
-  return `The server could not cancel it (${String(status)}).`;
-}
-
-interface CancelControlProps {
-  appointment: Appointment;
-  label: string;
-  onDone: (message: string) => void;
-}
-
-type CancelFocus = "reason" | "cancel";
-
-interface CancelFocusRequest {
-  target: CancelFocus;
-  serial: number;
-}
-
-function CancelControl({ appointment, label, onDone }: CancelControlProps) {
-  const queryClient = useQueryClient();
-  const reasonId = useId();
-  const errorId = useId();
-  const [asking, setAsking] = useState(false);
-  const [reason, setReason] = useState("");
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [focusRequest, setFocusRequest] = useState<CancelFocusRequest | null>(null);
-  const reasonRef = useRef<HTMLInputElement>(null);
-  const cancelButtonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (focusRequest === null) return;
-    if (focusRequest.target === "reason") reasonRef.current?.focus();
-    else cancelButtonRef.current?.focus();
-  }, [focusRequest]);
-
-  function requestFocus(target: CancelFocus): void {
-    setFocusRequest((current) => ({ target, serial: (current?.serial ?? 0) + 1 }));
-  }
-
-  if (!asking) {
-    return (
-      <button
-        ref={cancelButtonRef}
-        type="button"
-        className="quiet"
-        onClick={() => {
-          setAsking(true);
-          requestFocus("reason");
-        }}
-      >
-        Cancel
-      </button>
-    );
-  }
-
-  async function confirm(): Promise<void> {
-    const parsed = CancelRequest.safeParse({ reason });
-    if (!parsed.success) {
-      setError("Enter a reason.");
-      requestFocus("reason");
-      return;
-    }
-    setSending(true);
-    setError(null);
-    const result = await apiFetch({
-      method: "POST",
-      path: `/api/appointments/${encodeURIComponent(appointment.id)}/cancel`,
-      schema: Appointment,
-      body: parsed.data,
-    });
-    setSending(false);
-    if (result.ok) {
-      queryClient.setQueryData(appointmentQuery(result.data.id).queryKey, result.data);
-      setAsking(false);
-      onDone(`Cancelled ${label}.`);
+    const previous = cells.at(-1);
+    if (previous !== undefined && entry.firstRow < previous.endRow) {
+      previous.cards.push(entry);
+      previous.endRow = Math.max(previous.endRow, entry.endRow);
     } else {
-      setError(cancelFailure(result.status));
-      requestFocus("reason");
+      cells.push({
+        id: entry.appointment.id,
+        firstRow: entry.firstRow,
+        endRow: entry.endRow,
+        cards: [entry],
+      });
     }
-    refreshBookings(queryClient);
   }
+  return cells;
+}
 
-  return (
-    <form
-      className="cancel-form"
-      aria-label={`Cancel ${label}`}
-      noValidate
-      onSubmit={(event) => {
-        event.preventDefault();
-        void confirm();
-      }}
-    >
-      <label htmlFor={reasonId}>Reason for cancelling</label>
-      <input
-        ref={reasonRef}
-        id={reasonId}
-        value={reason}
-        disabled={sending}
-        autoComplete="off"
-        aria-invalid={error === null ? undefined : true}
-        aria-describedby={error === null ? undefined : errorId}
-        onChange={(event) => {
-          setReason(event.target.value);
-        }}
-      />
-      {error !== null && (
-        <p id={errorId} className="field-error">
-          {error}
-        </p>
-      )}
-      <div className="cancel-actions">
-        <button type="submit" className="danger" disabled={sending}>
-          Confirm cancel
-        </button>
-        <button
-          type="button"
-          className="quiet"
-          disabled={sending}
-          onClick={() => {
-            setAsking(false);
-            setError(null);
-            requestFocus("cancel");
-          }}
-        >
-          Keep
-        </button>
-      </div>
-    </form>
-  );
+function cancelButtonIdOf(appointment: Appointment): string {
+  return `cancel-${appointment.id}`;
+}
+
+function isStill(opened: Appointment): (current: Appointment) => boolean {
+  return (current) => JSON.stringify(current) === JSON.stringify(opened);
 }
 
 interface AppointmentCardProps {
   appointment: Appointment;
   axis: Axis;
+  minutes: number;
   serviceName: string;
-  onCancelled: (message: string) => void;
+  onCancel: (appointment: Appointment) => void;
 }
 
-function AppointmentCard({ appointment, axis, serviceName, onCancelled }: AppointmentCardProps) {
+function AppointmentCard({
+  appointment,
+  axis,
+  minutes,
+  serviceName,
+  onCancel,
+}: AppointmentCardProps) {
   const range = localRange(appointment.localStart, appointment.localEnd);
   return (
     <article
       className={`appointment status-${appointment.status}`}
+      style={{ flexGrow: Math.max(minutes, 1) }}
       aria-label={`${range} ${serviceName}`}
     >
       <p className="appointment-time">{range}</p>
       <p className="appointment-service">{serviceName}</p>
       <p className="appointment-meta">{otherResourceOf(appointment, axis)}</p>
-      <p className="appointment-status">{appointment.status}</p>
+      <p
+        className={
+          appointment.status === "confirmed"
+            ? "appointment-status visually-hidden"
+            : "appointment-status"
+        }
+      >
+        {appointment.status}
+      </p>
       {appointment.status === CANCELLABLE_STATUS && (
-        <CancelControl
-          appointment={appointment}
-          label={`${range} ${serviceName}`}
-          onDone={onCancelled}
-        />
+        <button
+          id={cancelButtonIdOf(appointment)}
+          type="button"
+          className="quiet"
+          aria-haspopup="dialog"
+          onClick={() => {
+            onCancel(appointment);
+          }}
+        >
+          Cancel
+        </button>
       )}
     </article>
   );
@@ -399,6 +254,8 @@ export function DayBoard({
   const [axis, setAxis] = useState<Axis>("bay");
   const viewKey = `${dealership.id} ${date}`;
   const [announcement, setAnnouncement] = useState<BoardAnnouncement | null>(null);
+  const [cancelling, setCancelling] = useState<Appointment | null>(null);
+  const [cancelledOpen, setCancelledOpen] = useState(false);
   if (announcement !== null && announcement.viewKey !== viewKey) setAnnouncement(null);
   const axisName = useId();
   const dealershipFieldId = useId();
@@ -409,6 +266,12 @@ export function DayBoard({
 
   const serviceNameOf = (id: string) =>
     serviceTypes.data?.find((serviceType) => serviceType.id === id)?.name ?? "Service type";
+
+  function closeCancelDialog(): void {
+    flushSync(() => {
+      setCancelling(null);
+    });
+  }
 
   return (
     <div className="day-board">
@@ -493,14 +356,37 @@ export function DayBoard({
         <p className="field-error">Could not load the board. {loadFailure(board.error)}</p>
       )}
       {board.data !== undefined && (
-        <BoardTable
-          board={board.data}
-          axis={axis}
-          slotMinutes={dealership.slotMinutes}
-          freeSpan={freeSpan}
-          serviceNameOf={serviceNameOf}
+        <>
+          <CancelledList
+            appointments={board.data.appointments}
+            serviceNameOf={serviceNameOf}
+            open={cancelledOpen}
+            onToggle={setCancelledOpen}
+          />
+          <BoardTable
+            board={board.data}
+            axis={axis}
+            slotMinutes={dealership.slotMinutes}
+            freeSpan={freeSpan}
+            serviceNameOf={serviceNameOf}
+            onCancel={setCancelling}
+          />
+        </>
+      )}
+      {cancelling !== null && (
+        <CancelDialog
+          appointment={cancelling}
+          serviceName={serviceNameOf(cancelling.serviceTypeId)}
+          changed={board.data !== undefined && !board.data.appointments.some(isStill(cancelling))}
+          onKeep={() => {
+            closeCancelDialog();
+            const cancelButton = document.getElementById(cancelButtonIdOf(cancelling));
+            if (cancelButton === null) onCancelFinished?.();
+            else cancelButton.focus();
+          }}
           onCancelled={(message) => {
             setAnnouncement({ viewKey, message });
+            closeCancelDialog();
             onCancelFinished?.();
           }}
         />
@@ -515,7 +401,7 @@ interface BoardTableProps {
   slotMinutes: number;
   freeSpan: Span | null;
   serviceNameOf: (serviceTypeId: string) => string;
-  onCancelled: (message: string) => void;
+  onCancel: (appointment: Appointment) => void;
 }
 
 function BoardTable({
@@ -524,18 +410,19 @@ function BoardTable({
   slotMinutes,
   freeSpan,
   serviceNameOf,
-  onCancelled,
+  onCancel,
 }: BoardTableProps) {
   const step = slotMinutes > 0 ? slotMinutes : FALLBACK_SLOT_MINUTES;
   const columns = columnsOf(board, axis);
   const empty = board.appointments.length === 0;
-  const rows = boardRowsOf(board.appointments, board.date, freeSpan, step);
+  const live = board.appointments.filter((appointment) => !isCancelled(appointment));
+  const rows = boardRowsOf(live, board.date, freeSpan, step);
   const firstRowMinute = rows.at(0) ?? 0;
-  const layouts = new Map(
+  const cellsByColumn = new Map(
     columns.map((column) => [
       column.id,
-      layoutOf(
-        board.appointments.filter((appointment) => columnIdOf(appointment, axis) === column.id),
+      cardCellsOf(
+        live.filter((appointment) => columnIdOf(appointment, axis) === column.id),
         board.date,
         firstRowMinute,
         step,
@@ -543,16 +430,13 @@ function BoardTable({
     ]),
   );
 
-  const laneCountOf = (columnId: string) => layouts.get(columnId)?.laneCount ?? 1;
-  const totalLanes = columns.reduce((total, column) => total + laneCountOf(column.id), 0);
-
   return (
     <div className="board-scroll">
       {empty && <p className="hint">No appointments on this day.</p>}
       <table
         className="board-table"
         style={{
-          width: `calc(var(--time-column) + ${String(totalLanes)} * var(--lane-column))`,
+          width: `calc(var(--time-column) + ${String(columns.length)} * var(--resource-column))`,
         }}
       >
         <caption>
@@ -561,58 +445,94 @@ function BoardTable({
         <colgroup>
           <col className="time-column" />
           {columns.map((column) => (
-            <col
-              key={column.id}
-              className="lane-column"
-              span={spanOrUndefined(laneCountOf(column.id))}
-            />
+            <col key={column.id} className="resource-column" />
           ))}
         </colgroup>
         <thead>
           <tr>
             <th scope="col">Time</th>
             {columns.map((column) => (
-              <th scope="col" key={column.id} colSpan={spanOrUndefined(laneCountOf(column.id))}>
+              <th scope="col" key={column.id}>
                 {column.name}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((minute, rowIndex) => (
+          {rows.map((minute, row) => (
             <tr key={minute}>
               <th scope="row">{clockAt(minute)}</th>
-              {columns.flatMap((column) => {
-                const layout = layouts.get(column.id);
-                return laneCellsOf(layout, rowIndex).map(({ lane, colSpan }) => {
-                  const cellKey = `${column.id}:${String(lane)}`;
-                  const placed = layout?.startingAt.get(cellKeyOf(rowIndex, lane));
-                  if (placed !== undefined) {
-                    const busy = LIVE_STATUSES.has(placed.appointment.status);
-                    return (
-                      <td
-                        key={placed.appointment.id}
-                        rowSpan={placed.endRow - placed.firstRow}
-                        colSpan={spanOrUndefined(colSpan)}
-                        className={busy ? "card-cell busy" : "card-cell"}
-                      >
+              {columns.map((column) => {
+                const cell = cellsByColumn
+                  .get(column.id)
+                  ?.find((candidate) => candidate.firstRow <= row && row < candidate.endRow);
+                if (cell === undefined) return <td key={column.id} />;
+                if (cell.firstRow < row) return null;
+                const rowSpan = cell.endRow - cell.firstRow;
+                return (
+                  <td key={cell.id} rowSpan={rowSpan} className="card-cell">
+                    <div
+                      className="card-stack"
+                      style={{
+                        minHeight: `max(100%, ${String(rowSpan)} * var(--slot-row) - var(--cell-frame))`,
+                      }}
+                    >
+                      {cell.cards.map(({ appointment, minutes }) => (
                         <AppointmentCard
-                          appointment={placed.appointment}
+                          key={appointment.id}
+                          appointment={appointment}
                           axis={axis}
-                          serviceName={serviceNameOf(placed.appointment.serviceTypeId)}
-                          onCancelled={onCancelled}
+                          minutes={minutes}
+                          serviceName={serviceNameOf(appointment.serviceTypeId)}
+                          onCancel={onCancel}
                         />
-                      </td>
-                    );
-                  }
-                  if (layout?.covered.has(cellKeyOf(rowIndex, lane)) === true) return null;
-                  return <td key={cellKey} colSpan={spanOrUndefined(colSpan)} />;
-                });
+                      ))}
+                    </div>
+                  </td>
+                );
               })}
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+interface CancelledListProps {
+  appointments: readonly Appointment[];
+  serviceNameOf: (serviceTypeId: string) => string;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+}
+
+function CancelledList({ appointments, serviceNameOf, open, onToggle }: CancelledListProps) {
+  const summaryId = useId();
+  const cancelled = appointments.filter(isCancelled);
+  if (cancelled.length === 0) return null;
+  return (
+    <details
+      className="cancelled"
+      open={open}
+      onToggle={(event) => {
+        onToggle(event.currentTarget.open);
+      }}
+    >
+      <summary id={summaryId}>{`Cancelled (${String(cancelled.length)})`}</summary>
+      <ul className="cancelled-list" aria-labelledby={summaryId}>
+        {cancelled.map((appointment) => (
+          <li key={appointment.id} className="appointment status-cancelled">
+            <p className="appointment-time">
+              {localRange(appointment.localStart, appointment.localEnd)}
+            </p>
+            <p>{serviceNameOf(appointment.serviceTypeId)}</p>
+            <p className="appointment-meta">
+              {appointment.bay.name} · {appointment.technician.displayName}
+            </p>
+            <p className="appointment-status">{appointment.status}</p>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

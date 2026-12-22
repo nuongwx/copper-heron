@@ -32,14 +32,50 @@ function rawDateTypes(): pg.TypeOverrides {
   return types;
 }
 
-export function createPool(url: string, opts: PoolOptions): pg.Pool {
-  return new pg.Pool({
-    connectionString: url,
-    options: SESSION_IN_UTC,
-    max: opts.max,
-    connectionTimeoutMillis: opts.connectionTimeoutMillis,
-    types: rawDateTypes(),
+const SESSION_ENDING_SEVERITIES: ReadonlySet<unknown> = new Set(["FATAL", "PANIC"]);
+
+function endsSession(err: unknown): err is pg.DatabaseError {
+  return err instanceof pg.DatabaseError && SESSION_ENDING_SEVERITIES.has(err.severity);
+}
+
+export function surviveLostConnections(pool: pg.Pool): pg.Pool {
+  const inUse = new WeakSet<pg.PoolClient>();
+  const lost = new WeakSet<pg.PoolClient>();
+  const reportLossInUse = (client: pg.PoolClient, err: Error): void => {
+    if (!inUse.has(client) || lost.has(client)) return;
+    lost.add(client);
+    pool.emit("error", err, client);
+  };
+  pool.on("connect", (client) => {
+    client.on("error", (err) => {
+      reportLossInUse(client, err);
+    });
+    client.connection.on("errorMessage", (err: unknown) => {
+      if (endsSession(err)) reportLossInUse(client, err);
+    });
   });
+  pool.on("acquire", (client) => {
+    inUse.add(client);
+  });
+  pool.on("release", (err, client) => {
+    if (endsSession(err)) reportLossInUse(client, err);
+    inUse.delete(client);
+    if (lost.has(client)) void client.end();
+  });
+  pool.on("error", () => undefined);
+  return pool;
+}
+
+export function createPool(url: string, opts: PoolOptions): pg.Pool {
+  return surviveLostConnections(
+    new pg.Pool({
+      connectionString: url,
+      options: SESSION_IN_UTC,
+      max: opts.max,
+      connectionTimeoutMillis: opts.connectionTimeoutMillis,
+      types: rawDateTypes(),
+    }),
+  );
 }
 
 export function parseDbInstant(s: string): Temporal.Instant {

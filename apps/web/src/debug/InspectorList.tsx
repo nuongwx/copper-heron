@@ -146,7 +146,10 @@ export function InspectorList() {
 
   function showNewest(): void {
     const list = listRef.current;
-    if (list !== null) list.scrollTop = 0;
+    if (list !== null) {
+      list.scrollTop = 0;
+      list.focus();
+    }
     atTopRef.current = true;
     setUnseen(false);
   }
@@ -175,6 +178,7 @@ export function InspectorList() {
       <ol
         ref={listRef}
         className="inspector-list"
+        tabIndex={-1}
         aria-labelledby={headingId}
         onScroll={(event) => {
           const atTop = isAtTop(event.currentTarget);

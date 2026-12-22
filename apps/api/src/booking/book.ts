@@ -66,8 +66,6 @@ export type BookReply =
 export type BookResult = BookReply & {
   replayed: boolean;
   retryAfterSeconds?: RetryAfterSeconds;
-  deadlockRetried: boolean;
-  refusedVehicleId?: string | null;
 };
 
 interface Answer {
@@ -76,7 +74,6 @@ interface Answer {
   commit: boolean;
   outcome: BookingOutcome;
   refusal?: RefusalMetricReason;
-  refusedVehicleId?: string | null;
 }
 
 interface Run {
@@ -214,8 +211,13 @@ async function answerRule(trx: Trx, run: Run, refusal: RuleRefusal): Promise<Ans
   return { reply, replayed: false, commit: true, outcome: outcomeOf(refusal.code) };
 }
 
+function dealershipNotFound(run: Run): Answer {
+  const reply = problemFor(run, "NOT_FOUND", "Dealership not found");
+  return { reply, replayed: false, commit: false, outcome: "not_found" };
+}
+
 async function replayStored(trx: Trx, run: Run): Promise<Answer> {
-  const { staff, idempotencyKey } = run.cmd;
+  const { staff, idempotencyKey, request } = run.cmd;
   const stored = await trx
     .selectFrom("idempotency_key")
     .select(["request_hash", "response_status", "response_body"])
@@ -231,6 +233,7 @@ async function replayStored(trx: Trx, run: Run): Promise<Answer> {
     return { reply, replayed: false, commit: false, outcome: "invalid" };
   }
   if (stored.response_status !== 201) {
+    if (!staff.dealershipIds.includes(request.dealershipId)) return dealershipNotFound(run);
     if (!isBookProblemStatus(stored.response_status)) {
       throw new Error("Stored response status is not a booking answer");
     }
@@ -244,8 +247,7 @@ async function replayStored(trx: Trx, run: Run): Promise<Answer> {
   const appointmentId = String(stored.response_body.appointmentId);
   const row = await findAppointmentRow(trx, appointmentId);
   if (row === undefined || !staff.dealershipIds.includes(row.dealership_id)) {
-    const reply = problemFor(run, "NOT_FOUND", "Dealership not found");
-    return { reply, replayed: false, commit: false, outcome: "not_found" };
+    return dealershipNotFound(run);
   }
   return {
     reply: { status: 201, body: toAppointment(row) },
@@ -325,6 +327,7 @@ async function insertFirstFree(
           })
           .returning("id")
           .executeTakeFirstOrThrow();
+        await run.deadline.applyTo(trx);
         await candidate.releaseSavepoint("candidate").execute();
         span.setAttribute("outcome", "created");
         return { kind: "placed", appointmentId: row.id, pair };
@@ -414,6 +417,7 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
     }),
     run.deadline,
   );
+  await run.deadline.applyTo(trx);
   const { customerId } = await findOrCreateCustomer(trx, {
     dealerGroupId,
     contact: request.contact,
@@ -431,6 +435,7 @@ async function attemptBooking(trx: Trx, run: Run, slot: Slot): Promise<Attempt> 
   const knownVehicleId = vehicle.created ? null : vehicle.vehicleId;
   if (knownVehicleId !== null) {
     await lockVehicle(trx, run, knownVehicleId);
+    await run.deadline.applyTo(trx);
     if (await vehicleBusy(trx, knownVehicleId, slot)) {
       return { kind: "refused", reason: classifyRefusal(null, true), vehicleId: knownVehicleId };
     }
@@ -511,7 +516,6 @@ async function answerAttempt(
     commit: true,
     outcome: "refused",
     refusal: attempt.reason,
-    refusedVehicleId: attempt.vehicleId,
   };
 }
 
@@ -572,6 +576,7 @@ async function decide(trx: Trx, run: Run): Promise<Answer> {
   const { staff, request } = run.cmd;
   await run.deadline.applyTo(trx);
   const claimed = await waitForLock("idempotency", () => claimKey(trx, run));
+  await run.deadline.applyTo(trx);
   if (!claimed) return replayStored(trx, run);
 
   if (!staff.dealershipIds.includes(request.dealershipId)) {
@@ -626,10 +631,10 @@ async function transact(run: Run): Promise<Answer> {
   });
 }
 
-function busy(run: Run, deadlockRetried: boolean): BookResult {
+function busy(run: Run): BookResult {
   const reply = problemFor(run, "RESOURCE_BUSY", "Busy, retry shortly");
   const retryAfterSeconds = drawRetryAfterSeconds(run.deps.random);
-  return { ...reply, replayed: false, retryAfterSeconds, deadlockRetried };
+  return { ...reply, replayed: false, retryAfterSeconds };
 }
 
 export async function book(deps: BookDeps, cmd: BookCommand): Promise<BookResult> {
@@ -655,14 +660,7 @@ export async function book(deps: BookDeps, cmd: BookCommand): Promise<BookResult
         if (answer.refusal !== undefined) {
           metrics.bookingRefusals.add(1, { reason: answer.refusal });
         }
-        return {
-          ...answer.reply,
-          replayed: answer.replayed,
-          deadlockRetried,
-          ...(answer.refusedVehicleId === undefined
-            ? {}
-            : { refusedVehicleId: answer.refusedVehicleId }),
-        };
+        return { ...answer.reply, replayed: answer.replayed };
       } catch (err) {
         const deadlock = sqlStateOf(err) === DEADLOCK_DETECTED;
         if (deadlock && !deadlockRetried) {
@@ -672,7 +670,7 @@ export async function book(deps: BookDeps, cmd: BookCommand): Promise<BookResult
         }
         if (!deadlock && !isBusyError(err)) throw err;
         outcome = "busy";
-        return busy(run, deadlockRetried);
+        return busy(run);
       }
     }
   } finally {

@@ -18,6 +18,7 @@ import { HILLTOP_ID, RILEY_ID, RIVERSIDE_ID, SEED_IDS } from "../../src/seed/fix
 import { resetDatabase } from "../../src/seed/reset.js";
 import { seed } from "../../src/seed/seed.js";
 import { testClock } from "../../src/time/clock.js";
+import { countDeadlockRetries } from "./deadlock-retries.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "./postgres.js";
 
 declare module "vitest" {
@@ -175,16 +176,18 @@ export async function withRace(
   body: (race: Race) => Promise<void>,
 ): Promise<{ slowestMs: number }> {
   const before = await deadlockCount();
+  const deadlockRetries = countDeadlockRetries();
   const pool = createPool(t.app.url, { max: poolMax, connectionTimeoutMillis: RACE_LIMIT_MS });
   const race: Race = { db: createDb(pool), results: [], slowestMs: 0 };
   try {
     await warm(pool, poolMax);
     await body(race);
   } finally {
+    deadlockRetries.restore();
     await race.db.destroy();
     await appSessionsClosed();
   }
-  expect(race.results.filter((result) => result.deadlockRetried)).toEqual([]);
+  expect(deadlockRetries.count(), "bookings retried after a deadlock").toBe(0);
   expect((await deadlockCount()) - before).toBe(0);
   return { slowestMs: Math.round(race.slowestMs) };
 }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Problem } from "./errors.js";
-import { Instant, LocalDate, LocalDateTime } from "./reference.js";
+import { IdInput, Instant, LocalDate, LocalDateTime } from "./reference.js";
 import { isValidVin } from "./vin.js";
 
 function hasNoControlCharacters(value: string): boolean {
@@ -53,8 +53,8 @@ export const ContactInput = z
   });
 
 export const CreateAppointmentRequest = z.strictObject({
-  dealershipId: z.uuid(),
-  serviceTypeId: z.uuid(),
+  dealershipId: IdInput,
+  serviceTypeId: IdInput,
   localStart: LocalDateTime,
   vehicle: z.strictObject({
     identifiers: z.array(VehicleIdentifierInput).min(1).max(5),
@@ -107,7 +107,7 @@ export const CancelRequest = z.strictObject({
 });
 
 export const DayBoardQuery = z.object({
-  dealershipId: z.uuid(),
+  dealershipId: IdInput,
   date: LocalDate,
 });
 

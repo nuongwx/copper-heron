@@ -581,3 +581,29 @@ describe("vehicle copy constraints", () => {
     await expect(copy(1, "plate")).resolves.toHaveLength(1);
   });
 });
+
+describe("indexes", () => {
+  it("blocked time is indexed by dealership, then end, then start", async () => {
+    const { rows } = await sql<Record<string, unknown>>`
+      select am.amname as method, i.indisvalid as valid, i.indpred is null as covers_every_row,
+        array(
+          select a.attname::text
+          from unnest(i.indkey) with ordinality as k (attnum, position)
+          join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+          order by k.position
+        ) as columns
+      from pg_index i
+      join pg_class c on c.oid = i.indexrelid
+      join pg_am am on am.oid = c.relam
+      where i.indrelid = 'blocked_time'::regclass and not i.indisprimary
+    `.execute(t.owner.db);
+    expect(rows).toEqual([
+      {
+        method: "btree",
+        valid: true,
+        covers_every_row: true,
+        columns: ["dealership_id", "ends_at", "starts_at"],
+      },
+    ]);
+  });
+});

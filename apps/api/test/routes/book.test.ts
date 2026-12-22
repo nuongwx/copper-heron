@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CreateAppointmentRequest } from "@app/contract";
+import { CreateAppointmentRequest, SlotUnavailableProblem } from "@app/contract";
 import { Writable } from "node:stream";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import {
@@ -25,6 +25,7 @@ import { resetDatabase } from "../../src/seed/reset.js";
 import { seed } from "../../src/seed/seed.js";
 import { createStaffDirectory } from "../../src/staff/staff-directory.js";
 import { testClock } from "../../src/time/clock.js";
+import { countDeadlockRetries, type DeadlockRetries } from "../support/deadlock-retries.js";
 import { freezeMonotonicClock } from "../support/frozen-clock.js";
 import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
 
@@ -413,6 +414,101 @@ describe("POST /api/appointments", () => {
     expect(replay.statusCode).toBe(404);
     expect(replay.json<Problem>().code).toBe("NOT_FOUND");
     expect((await keyRow(key))?.response_status).toBe(201);
+  });
+
+  describe("replayed refusals and dealership access", () => {
+    const alignment = { serviceTypeId: ids.serviceTypes.alignment };
+    const refusals = [
+      { status: 409, code: "SLOT_UNAVAILABLE", refused: alignment },
+      { status: 422, code: "OUTSIDE_HOURS", refused: { localStart: `${SUNDAY}T10:00` } },
+      { status: 404, code: "NOT_FOUND", refused: { serviceTypeId: randomUUID() } },
+    ];
+
+    async function removeSamFromRiverside(): Promise<void> {
+      await t.owner.db
+        .deleteFrom("staff_dealership")
+        .where("staff_id", "=", SAM_ID)
+        .where("dealership_id", "=", RIVERSIDE_ID)
+        .execute();
+    }
+
+    function answerOf(res: LightMyRequestResponse) {
+      const { requestId, ...body } = res.json<Problem>();
+      return {
+        status: res.statusCode,
+        headers: { ...res.headers, "x-request-id": undefined, date: undefined },
+        body,
+        carriesOwnRequestId: requestId === res.headers["x-request-id"],
+      };
+    }
+
+    async function keyRows() {
+      return t.owner.db
+        .selectFrom("idempotency_key")
+        .select(["key", "response_status", sql<string>`response_body::text`.as("body")])
+        .orderBy("key")
+        .execute();
+    }
+
+    it.each(refusals)(
+      "a stored $status answers like a stored 201 once access is removed",
+      async ({ status, code, refused }) => {
+        const bookedKey = randomUUID();
+        const booked = request(alignment);
+        expect((await post(booked, bookedKey, SAM_ID)).statusCode).toBe(201);
+        const refusedKey = randomUUID();
+        const refusedBody = request(refused);
+        const first = await post(refusedBody, refusedKey, SAM_ID);
+        expect(first.statusCode).toBe(status);
+        expect(first.json<Problem>().code).toBe(code);
+        const storedBefore = await keyRows();
+
+        await removeSamFromRiverside();
+        const replayedBooking = answerOf(await post(booked, bookedKey, SAM_ID));
+        const replayedRefusal = answerOf(await post(refusedBody, refusedKey, SAM_ID));
+
+        expect(replayedRefusal).toEqual(replayedBooking);
+        expect(replayedRefusal.status).toBe(404);
+        expect(replayedRefusal.carriesOwnRequestId).toBe(true);
+        expect(replayedRefusal.body).toMatchObject({
+          code: "NOT_FOUND",
+          detail: "Dealership not found",
+        });
+        expect(replayedRefusal.headers).not.toHaveProperty("idempotency-replayed");
+        expect(await keyRows()).toEqual(storedBefore);
+      },
+    );
+
+    it.each(refusals)(
+      "a stored $status replays byte for byte while access is intact",
+      async ({ status, refused }) => {
+        expect((await post(request(alignment), randomUUID(), SAM_ID)).statusCode).toBe(201);
+        const key = randomUUID();
+        const body = request(refused);
+        const first = await post(body, key, SAM_ID);
+        const replay = await post(body, key, SAM_ID);
+        expect(first.statusCode).toBe(status);
+        expect(replay.statusCode).toBe(status);
+        expect(replay.body).toBe(first.body);
+        expect(replay.headers["idempotency-replayed"]).toBe("true");
+      },
+    );
+
+    it("a 404 stored for missing access keeps replaying after access is granted", async () => {
+      const key = randomUUID();
+      const body = request({ dealershipId: HILLTOP_ID });
+      const first = await post(body, key, SAM_ID);
+      expect(first.statusCode).toBe(404);
+      await t.owner.db
+        .insertInto("staff_dealership")
+        .values({ staff_id: SAM_ID, dealership_id: HILLTOP_ID, dealer_group_id: NORTHFIELD })
+        .execute();
+      const replay = await post(body, key, SAM_ID);
+      expect(replay.statusCode).toBe(404);
+      expect(replay.body).toBe(first.body);
+      expect(replay.headers["idempotency-replayed"]).toBe("true");
+      expect((await post(body, randomUUID(), SAM_ID)).statusCode).toBe(201);
+    });
   });
 
   it("pool timeout is 503", async () => {
@@ -1114,7 +1210,26 @@ function lockStep(query: CompiledQuery): string | null {
   return null;
 }
 
+function vehiclesReadForAlternatives(queries: CompiledQuery[]): unknown[] | null {
+  const searchStart = queries.findIndex((query) => query.sql === 'savepoint "alts"');
+  if (searchStart === -1) return null;
+  return queries
+    .slice(searchStart)
+    .filter((query) => query.sql.includes('from "appointment" where "vehicle_id" = $1'))
+    .map((query) => query.parameters[0]);
+}
+
 describe("book", () => {
+  let deadlockRetries: DeadlockRetries;
+
+  beforeEach(() => {
+    deadlockRetries = countDeadlockRetries();
+  });
+
+  afterEach(() => {
+    deadlockRetries.restore();
+  });
+
   it("takes its locks in the fixed order inside an explicit READ COMMITTED transaction", async () => {
     const vin = newVin();
     const deps = { db: t.app.db, clock, config: configWith(), random: () => 0.1 };
@@ -1182,7 +1297,7 @@ describe("book", () => {
       released = true;
       const result = await pending;
       expect(result.status).toBe(201);
-      expect(result.deadlockRetried).toBe(true);
+      expect(deadlockRetries.count()).toBe(1);
       expect(result.replayed).toBe(false);
     } finally {
       if (!released) await held.release();
@@ -1221,44 +1336,62 @@ describe("book", () => {
     expect(keyInserts).toBe(2);
     expect(result.status).toBe(503);
     expect(result.body).toMatchObject({ code: "RESOURCE_BUSY", requestId: "two-deadlocks" });
-    expect(result.deadlockRetried).toBe(true);
+    expect(deadlockRetries.count()).toBe(1);
     expect(result.retryAfterSeconds).toBe(2);
     expect(await keyRow(key)).toBeUndefined();
   });
 
-  it("a refusal carries the matched vehicle id, or null for a vehicle it created", async () => {
-    const deps = { db: t.app.db, clock, config: configWith(), random: () => 0.1 };
-    const command = (overrides: Record<string, unknown>, vin: string) => ({
-      staff: riley,
-      idempotencyKey: randomUUID(),
-      requestId: "refusal-vehicle",
-      request: request(overrides, [vin]) as CreateAppointmentRequest,
-    });
-    const knownVin = newVin();
+  it("a refusal searches alternatives around the matched vehicle, or none for a vehicle it created", async () => {
+    const search = async (overrides: Record<string, unknown>, vin: string) => {
+      const queries: CompiledQuery[] = [];
+      const result = await book(
+        { db: loggingDb(queries), clock, config: configWith(PATIENT), random: () => 0.1 },
+        {
+          staff: riley,
+          idempotencyKey: randomUUID(),
+          requestId: "refusal-vehicle",
+          request: CreateAppointmentRequest.parse(
+            request({ alternatives: { count: 3, withinDays: 0 }, ...overrides }, [vin]),
+          ),
+        },
+      );
+      return { result, vehicleIds: vehiclesReadForAlternatives(queries) };
+    };
+    const vehicleIdOf = ({ result }: Awaited<ReturnType<typeof search>>) => {
+      if (result.status !== 201) throw new Error(`expected 201, got ${String(result.status)}`);
+      return result.body.vehicleId;
+    };
+    const startsOf = ({ result }: Awaited<ReturnType<typeof search>>) =>
+      SlotUnavailableProblem.parse(result.body).alternatives?.map(
+        (alternative) => alternative.localStart,
+      );
     const alignment = { serviceTypeId: ids.serviceTypes.alignment };
-    const booked = await book(deps, command({ ...alignment }, knownVin));
-    expect(booked.status).toBe(201);
-    expect(booked.refusedVehicleId).toBeUndefined();
-    const knownVehicleId = (booked.body as { vehicleId: string }).vehicleId;
 
-    const busy = await book(
-      deps,
-      command({ dealershipId: HILLTOP_ID, localStart: `${WEDNESDAY}T10:30` }, knownVin),
+    const alignedVin = newVin();
+    const aligned = await search(alignment, alignedVin);
+    expect(aligned.vehicleIds).toBeNull();
+
+    const busy = await search(
+      { dealershipId: HILLTOP_ID, localStart: `${WEDNESDAY}T10:30` },
+      alignedVin,
     );
-    expect(busy.body).toMatchObject({ reason: "vehicle_busy" });
-    expect(busy.refusedVehicleId).toBe(knownVehicleId);
+    expect(busy.result.body).toMatchObject({ reason: "vehicle_busy" });
+    expect(busy.vehicleIds).toEqual([vehicleIdOf(aligned)]);
 
-    const otherVin = newVin();
-    expect((await book(deps, command({ localStart: `${WEDNESDAY}T14:00` }, otherVin))).status).toBe(
-      201,
+    const oiledVin = newVin();
+    const oiled = await search({ localStart: `${WEDNESDAY}T11:00` }, oiledVin);
+    const knownNoBay = await search(alignment, oiledVin);
+    expect(knownNoBay.result.body).toMatchObject({ reason: "no_bay" });
+    expect(knownNoBay.vehicleIds).toEqual([vehicleIdOf(oiled)]);
+    expect(startsOf(knownNoBay)).toEqual(
+      ["09:00", "08:45", "08:30"].map((time) => `${WEDNESDAY}T${time}`),
     );
-    const knownNoBay = await book(deps, command({ ...alignment }, otherVin));
-    expect(knownNoBay.body).toMatchObject({ reason: "no_bay" });
-    expect(knownNoBay.refusedVehicleId).not.toBeNull();
-    expect(knownNoBay.refusedVehicleId).not.toBe(knownVehicleId);
 
-    const newNoBay = await book(deps, command({ ...alignment }, newVin()));
-    expect(newNoBay.body).toMatchObject({ reason: "no_bay" });
-    expect(newNoBay.refusedVehicleId).toBeNull();
+    const newNoBay = await search(alignment, newVin());
+    expect(newNoBay.result.body).toMatchObject({ reason: "no_bay" });
+    expect(newNoBay.vehicleIds).toEqual([]);
+    expect(startsOf(newNoBay)).toEqual(
+      ["09:00", "11:00", "08:45"].map((time) => `${WEDNESDAY}T${time}`),
+    );
   });
 });

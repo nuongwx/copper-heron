@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -22,6 +22,7 @@ const directory: StaffDirectory = {
 
 const PAGE_MARKER = '<div id="root"></div>';
 const SCRIPT_BODY = "export const loaded = true;";
+const webSource = new URL("../../../web/", import.meta.url);
 
 let webDist = "";
 const apps: FastifyInstance[] = [];
@@ -77,6 +78,18 @@ describe("web build served by the api", () => {
     expect(script.statusCode).toBe(200);
     expect(script.headers["content-type"]).toMatch(/javascript/);
     expect(script.body).toBe(SCRIPT_BODY);
+  });
+
+  it("serves the icon that the web page links to", async () => {
+    const sourcePage = await readFile(new URL("index.html", webSource), "utf8");
+    const iconPath = /<link rel="icon"[^>]* href="([^"]+)"/.exec(sourcePage)?.[1];
+    if (iconPath === undefined) throw new Error("the web page links to no icon");
+    await cp(new URL("public/", webSource), webDist, { recursive: true });
+    const app = await make({ WEB_DIST: webDist });
+
+    const icon = await app.inject({ method: "GET", url: iconPath });
+    expect(icon.statusCode).toBe(200);
+    expect(icon.headers["content-type"]).toMatch(/^image\//);
   });
 
   it("keeps the staff gate on unknown api paths", async () => {

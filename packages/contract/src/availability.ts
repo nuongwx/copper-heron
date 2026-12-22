@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { LocalDate, LocalTime } from "./reference.js";
+import { IdInput, LocalDate, LocalTime } from "./reference.js";
 
 export const AvailabilityQuery = z.object({
-  serviceTypeId: z.uuid(),
+  serviceTypeId: IdInput,
   date: LocalDate,
 });
 

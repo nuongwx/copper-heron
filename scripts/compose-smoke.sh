@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 readonly API=http://127.0.0.1:3000
 readonly PROMETHEUS=http://127.0.0.1:9090
 readonly JAEGER=http://127.0.0.1:16686
+readonly CURL_LIMIT_SECONDS=5
 readonly PROJECT=booking-scheduler-smoke
 readonly SEEDED_STAFF_ID=80000000-0000-4000-8000-000000000001
 readonly UNKNOWN_STAFF_ID=80000000-0000-4000-8000-0000000000ff
@@ -18,19 +19,40 @@ readonly workdir
 readonly health_headers="$workdir/health-headers"
 
 compose() {
-  docker compose --project-name "$PROJECT" "$@"
+  docker compose --project-name "$PROJECT" "$@" &
+  wait "$!"
+}
+
+curl() {
+  command curl --max-time "$CURL_LIMIT_SECONDS" "$@"
+}
+
+stop_background_jobs() {
+  local pid
+  for pid in $(jobs -p); do
+    kill "$pid" 2>/dev/null || true
+  done
+}
+
+show_containers() {
+  compose ps --all >&2 || true
+  compose logs --timestamps --tail 200 >&2 || true
 }
 
 teardown() {
+  local status=$?
+  trap '' INT TERM
+  ((status == 0)) || show_containers
+  stop_background_jobs
   compose down -v
   rm -rf "$workdir"
 }
 trap teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
   echo "FAIL: $*" >&2
-  compose ps >&2 || true
-  compose logs --tail 40 >&2 || true
   exit 1
 }
 
@@ -130,6 +152,27 @@ expect_migration_tables_read_only() {
   done
 }
 
+expect_audit_trail_append_only() {
+  local when=$1 written
+  written=$(as_app --command="
+    with recorded as (
+      insert into audit_entry
+        (dealer_group_id, actor_staff_id, channel, request_id, entity_type, entity_id, action, changes)
+      select dealer_group_id, id, 'staff', 'smoke', 'staff_member', id, 'smoke_checked', '{}'
+      from staff_member where id = '$SEEDED_STAFF_ID'
+      returning id
+    )
+    select count(*) from recorded" \
+    --command="select count(*) > 0 from audit_entry where action = 'smoke_checked'") ||
+    fail "the app user could not insert and read an audit entry $when: $written"
+  [[ $written == $'1\nt' ]] || fail "the app user's audit entry $when read back $written"
+  pass "the app user inserts and reads audit entries $when"
+  expect_refused_as_app "update audit_entry $when" "update audit_entry set action = action"
+  expect_refused_as_app "update one audit_entry column $when" "update audit_entry set changes = '{}'"
+  expect_refused_as_app "delete from audit_entry $when" "delete from audit_entry"
+  expect_refused_as_app "truncate audit_entry $when" "truncate table audit_entry"
+}
+
 compose up --build --detach
 
 retry_for 60 health_is_ok || fail "$API/health did not answer 200 within 60 s"
@@ -185,8 +228,9 @@ pass "the app user signs in with a password and is not a superuser ($role)"
 expect_refused_as_app "create table" "create table smoke_intruder (id int)"
 expect_refused_as_app "create temporary table" "create temporary table smoke_intruder (id int)"
 expect_refused_as_app "alter table" "alter table dealer_group add column smoke_intruder int"
-expect_refused_as_app "delete" "delete from audit_entry"
-expect_refused_as_app "truncate" "truncate table audit_entry"
+expect_refused_as_app "delete" "delete from dealer_group"
+expect_refused_as_app "truncate" "truncate table dealer_group"
+expect_audit_trail_append_only "after the first migrate"
 expect_migration_tables_read_only "after the first migrate"
 
 written=$(as_app \
@@ -199,6 +243,7 @@ pass "the app user inserted a dealer group and read it back ($written)"
 compose run --rm --no-deps migrate >/dev/null || fail "a second migrate and seed run failed"
 pass "a second migrate and seed run on the seeded database exited 0"
 retry_for 10 ready_is_ok || fail "$API/ready did not stay 200 after the second run"
+expect_audit_trail_append_only "after the second migrate"
 expect_migration_tables_read_only "after the second migrate"
 
 metrics_status=$(status_of "$API/metrics")

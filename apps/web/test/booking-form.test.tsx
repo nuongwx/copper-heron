@@ -1,7 +1,16 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { inspectorStore } from "../src/debug/inspector-store.js";
@@ -29,6 +38,8 @@ import {
   submitBooking,
   waitForIdle,
   type FakeApi,
+  confirmCancel,
+  openCancelDialog,
 } from "./booking-fixtures.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -36,6 +47,7 @@ const UNCONFIRMED = "We could not confirm this booking. Check the board before b
 const RESENDING = "No answer yet. Sending the same booking once more, retrying as Riley…";
 const [RILEY, SAM] = SEEDED_STAFF;
 const NO_ANSWER_WINDOW_MS = 100;
+const NEVER_TIMES_OUT_MS = 600_000;
 
 const server = setupServer();
 let api: FakeApi = createFakeApi();
@@ -275,16 +287,30 @@ test("timeout resends once with the same key", async () => {
 
 test("unmounting during the first attempt cancels the resend", async () => {
   server.use(answerInOrder([noAnswer(), created()]));
-  const view = renderApp(NO_ANSWER_WINDOW_MS);
+  const fetchSpy = vi.spyOn(globalThis, "fetch");
+  onTestFinished(() => {
+    fetchSpy.mockRestore();
+  });
+  const bookingSignals = () =>
+    fetchSpy.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([, init]) => init?.signal);
+  const view = renderApp(NEVER_TIMES_OUT_MS);
   await fillValidBooking();
   submitBooking();
   await waitFor(() => {
     expect(api.bookings).toHaveLength(1);
   });
+  expect(bookingSignals().map((signal) => signal?.aborted)).toEqual([false]);
 
   view.unmount();
-  await delay(NO_ANSWER_WINDOW_MS * 3);
 
+  expect(bookingSignals().map((signal) => signal?.aborted)).toEqual([true]);
+  await waitFor(() => {
+    expect(inspectorStore.getSnapshot().filter((entry) => entry.method === "POST")).toHaveLength(1);
+  });
+  await delay(0);
+  expect(bookingSignals()).toHaveLength(1);
   expect(api.bookings).toHaveLength(1);
 });
 
@@ -890,11 +916,8 @@ test("cancelling the booking on show updates its confirmation", async () => {
 
   const dayBoard = screen.getByRole("region", { name: "Day board" });
   const card = await within(dayBoard).findByRole("article");
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
-    target: { value: "Customer called" },
-  });
-  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+  openCancelDialog(card);
+  confirmCancel("Customer called");
 
   await waitFor(() => {
     expect(
