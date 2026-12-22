@@ -1,0 +1,14 @@
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!.npmrc
+!tsconfig.base.json
+!apps/api
+!packages/contract
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+**/.env
+**/.env.*
