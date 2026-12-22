@@ -63,8 +63,13 @@ describe("a read with a time limit", () => {
   });
 
   it("counts the time spent waiting for a connection", async () => {
-    const inside = await readWithin(oneConnection, 5000, connectionState, clockAt(100, 3100));
-    expect(inside.limit).toBe("2s");
+    let now = 100;
+    const reading = await oneConnection.connection().execute(() => {
+      const queued = readWithin(oneConnection, 5000, connectionState, () => now);
+      now = 3100;
+      return Promise.resolve({ queued });
+    });
+    expect((await reading.queued).limit).toBe("2s");
   });
 
   it("gives a later statement only the time that is left", async () => {

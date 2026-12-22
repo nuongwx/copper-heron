@@ -9,6 +9,7 @@ import {
 } from "kysely/migration";
 import pg from "pg";
 import { runCommandLine } from "../command-line.js";
+import { surviveLostConnections } from "./pool.js";
 
 const migrationFolder = path.join(import.meta.dirname, "migrations");
 const migrationTables = [DEFAULT_MIGRATION_TABLE, DEFAULT_MIGRATION_LOCK_TABLE];
@@ -39,18 +40,23 @@ async function withdrawWrites(
   tables: string[],
   writes: Write[],
 ): Promise<void> {
-  const roles = await rolesGrantedOn(db, tables);
-  await sql`
-    revoke ${sql.join(writes.map((write) => sql.raw(write)))}
-    on table ${sql.join(tables.map((table) => sql.table(table)))}
-    from ${sql.join([sql`public`, ...roles.map((role) => sql.id(role))])}
-    cascade
-  `.execute(db);
+  await db.transaction().execute(async (trx) => {
+    await sql`select from ${sql.table(DEFAULT_MIGRATION_LOCK_TABLE)} for update`.execute(trx);
+    const roles = await rolesGrantedOn(trx, tables);
+    await sql`
+      revoke ${sql.join(writes.map((write) => sql.raw(write)))}
+      on table ${sql.join(tables.map((table) => sql.table(table)))}
+      from ${sql.join([sql`public`, ...roles.map((role) => sql.id(role))])}
+      cascade
+    `.execute(trx);
+  });
 }
 
 export async function migrateToLatest(url: string): Promise<void> {
   const db = new Kysely<unknown>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url }) }),
+    dialect: new PostgresDialect({
+      pool: surviveLostConnections(new pg.Pool({ connectionString: url })),
+    }),
   });
   try {
     const migrator = new Migrator({
@@ -59,8 +65,8 @@ export async function migrateToLatest(url: string): Promise<void> {
     });
     const { error } = await migrator.migrateToLatest();
     if (error !== undefined) throw new Error("Migration failed", { cause: error });
-    await withdrawWrites(db, migrationTables, ["insert", "update", "delete", "truncate"]);
     await withdrawWrites(db, appendOnlyTables, ["update", "delete", "truncate"]);
+    await withdrawWrites(db, migrationTables, ["insert", "update", "delete", "truncate"]);
   } finally {
     await db.destroy();
   }

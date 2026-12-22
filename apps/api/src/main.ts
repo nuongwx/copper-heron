@@ -62,11 +62,11 @@ async function main(): Promise<void> {
     staffDirectory: createStaffDirectory(db),
   });
   pool.on("error", (err) => {
-    app.log.error({ err }, "idle database connection failed");
+    app.log.error({ err }, "database connection lost");
   });
   stopOn("SIGTERM", app, pool, config);
   stopOn("SIGINT", app, pool, config);
-  await app.listen({ port: config.port, host: "0.0.0.0" });
+  await app.listen({ port: config.port, host: config.listenHost });
 }
 
 main().catch((err: unknown) => {

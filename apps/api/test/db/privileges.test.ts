@@ -22,6 +22,24 @@ function failureOf(query: Promise<unknown>): Promise<unknown> {
   );
 }
 
+async function rightsOf(role: string, table: string): Promise<string[]> {
+  const { rows } = await sql<{ right: string }>`
+    select "right" from unnest(array['DELETE', 'INSERT', 'SELECT', 'TRUNCATE', 'UPDATE']) as "right"
+    where has_table_privilege(${role}, ${table}, "right")
+    order by "right"
+  `.execute(t.owner.db);
+  return rows.map((row) => row.right);
+}
+
+async function lockWaiter(): Promise<void> {
+  for (;;) {
+    const { rows } = await sql`
+      select from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()
+    `.execute(t.owner.db);
+    if (rows.length > 0) return;
+  }
+}
+
 async function insertGroup(name: string): Promise<string> {
   const id = randomUUID();
   await t.app.db.insertInto("dealer_group").values({ id, name, region: "uk" }).execute();
@@ -173,7 +191,7 @@ describe("the app database user", () => {
       expect(await auditActions(t.app.db, await insertAuditEntry(t.app.db))).toEqual(["created"]);
     });
 
-    it("a migrate run withdraws rewrites from every role, column rights and re-grants included", async () => {
+    it("a migrate run withdraws updates from every role, column rights and re-grants included", async () => {
       await sql`create role renamed_api`.execute(t.owner.db);
       await sql`create role column_writer`.execute(t.owner.db);
       await sql`create role second_hand`.execute(t.owner.db);
@@ -200,11 +218,64 @@ describe("the app database user", () => {
       await migrateToLatest(t.owner.url);
 
       expect(await updaters()).toEqual([]);
-      const kept = await sql<{ reads: boolean; inserts: boolean }>`
-        select has_table_privilege('renamed_api', 'audit_entry', 'SELECT') as reads,
-          has_table_privilege('renamed_api', 'audit_entry', 'INSERT') as inserts
+      expect(await rightsOf("renamed_api", "audit_entry")).toEqual(["INSERT", "SELECT"]);
+    });
+
+    it.each([
+      { table: "audit_entry", kept: ["INSERT", "SELECT"] },
+      { table: "kysely_migration", kept: ["SELECT"] },
+      { table: "kysely_migration_lock", kept: ["SELECT"] },
+    ])("a migrate run leaves only $kept on $table to a role granted more", async (expected) => {
+      const role = `Role "of" ${expected.table}; x`;
+      const table = sql.table(expected.table);
+      await sql`create role ${sql.id(role)}`.execute(t.owner.db);
+      await sql`
+        grant select, insert, update, delete, truncate on ${table} to ${sql.id(role)}
       `.execute(t.owner.db);
-      expect(kept.rows).toEqual([{ reads: true, inserts: true }]);
+      expect(await rightsOf(role, expected.table)).toEqual([
+        "DELETE",
+        "INSERT",
+        "SELECT",
+        "TRUNCATE",
+        "UPDATE",
+      ]);
+      await migrateToLatest(t.owner.url);
+      expect(await rightsOf(role, expected.table)).toEqual(expected.kept);
+    });
+
+    it("loses its updates even when the withdrawal on the migration tables fails", async () => {
+      await sql`grant update on audit_entry to app`.execute(t.owner.db);
+      await sql`
+        create function refuse_revoke() returns event_trigger language plpgsql as $$
+        begin
+          if current_query() like '%kysely_migration%' then raise exception 'refused'; end if;
+        end $$
+      `.execute(t.owner.db);
+      await sql`
+        create event trigger refuse_revoke on ddl_command_start when tag in ('REVOKE')
+        execute function refuse_revoke()
+      `.execute(t.owner.db);
+      try {
+        await expect(migrateToLatest(t.owner.url)).rejects.toThrow("refused");
+      } finally {
+        await sql`drop event trigger refuse_revoke`.execute(t.owner.db);
+      }
+      expect(await rightsOf("app", "audit_entry")).toEqual(["INSERT", "SELECT"]);
+    });
+
+    it("a migrate run waits for another one that is withdrawing rights", async () => {
+      const other = await t.owner.pool.connect();
+      try {
+        await other.query("begin");
+        await other.query("select from kysely_migration_lock for update");
+        await other.query("revoke update on audit_entry from app");
+        const migrating = failureOf(migrateToLatest(t.owner.url));
+        await lockWaiter();
+        await other.query("commit");
+        expect(await migrating).toBeNull();
+      } finally {
+        other.release();
+      }
     });
   });
 
