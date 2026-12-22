@@ -23,7 +23,6 @@ const EnvSchema = z.object({
   METRICS_LISTEN_HOST: z.string().min(1).default(LOOPBACK_ADDRESS),
   METRICS_PORT: z.coerce.number().int().positive().default(9464),
   DATABASE_URL: z.string().min(1),
-  MIGRATION_DATABASE_URL: z.string().min(1),
   DEV_STAND_IN_AUTH: flag,
   SERVER_TIMING: flag,
   BOOKING_DEADLINE_MS: z.coerce.number().int().positive().default(5000),
@@ -43,7 +42,6 @@ export interface Config {
   metricsListenHost: string;
   metricsPort: number;
   databaseUrl: string;
-  migrationDatabaseUrl: string;
   devStandInAuth: boolean;
   serverTiming: boolean;
   bookingDeadlineMs: number;
@@ -73,7 +71,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     metricsListenHost: e.METRICS_LISTEN_HOST,
     metricsPort: e.METRICS_PORT,
     databaseUrl: e.DATABASE_URL,
-    migrationDatabaseUrl: e.MIGRATION_DATABASE_URL,
     devStandInAuth: e.DEV_STAND_IN_AUTH,
     serverTiming: e.SERVER_TIMING,
     bookingDeadlineMs: e.BOOKING_DEADLINE_MS,
