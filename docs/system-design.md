@@ -601,7 +601,7 @@ The stack is partly a chance to try some of these tools. Most of it could have b
 | Bookings with suggested times | 42 ms                      | 130 ms                           |
 | Slowest request               | 138 ms                     | 246 ms                           |
 
-No request failed, and no bookings overlapped.
+No request failed, and a separate check of the database found no overlapping bookings.
 
 **CI.** GitHub Actions runs the type check, lint, all tests, the format check, and two checks that the API document and the database types still match the code. It runs on every pull request and on pushes to `main`. On pull requests it also builds the image and checks the compose stack. The race script and the walkthrough are run by hand.
 
