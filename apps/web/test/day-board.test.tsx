@@ -564,6 +564,41 @@ test("an opened list stays open across views, days, dealerships and a day that h
   expect(isCancelledListOpen()).toBe(false);
 });
 
+test("a confirmed card keeps its status for a screen reader only, any other live status is shown", async () => {
+  api.appointments.push(
+    ...(["confirmed", "arrived", "completed"] as const).map((status, index) =>
+      appointmentAt(
+        `${BOOKING_DATE}T1${String(index)}:00`,
+        `${BOOKING_DATE}T1${String(index)}:45`,
+        {
+          id: `a0000000-0000-4000-8000-00000000001${String(index)}`,
+          status,
+        },
+      ),
+    ),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await within(board()).findAllByRole("article");
+
+  for (const [view, resource] of [
+    ["Bays", "Ana"],
+    ["Technicians", "Alignment 1"],
+  ]) {
+    fireEvent.click(within(board()).getByLabelText(view));
+    const cards = within(board()).getAllByRole("article");
+    expect(cards.map((card) => Array.from(card.children).map((part) => part.textContent))).toEqual([
+      ["10:00–10:45", "Wheel alignment", resource, "confirmed", "Cancel"],
+      ["11:00–11:45", "Wheel alignment", resource, "arrived"],
+      ["12:00–12:45", "Wheel alignment", resource, "completed"],
+    ]);
+    const hidden = ["confirmed", "arrived", "completed"].map((status) =>
+      within(board()).getByText(status).classList.contains("visually-hidden"),
+    );
+    expect(hidden).toEqual([true, false, false]);
+  }
+});
+
 test("a cancelled booking does not stretch the hours the grid draws", async () => {
   api.appointments.push(
     appointmentAt(`${BOOKING_DATE}T07:00`, `${BOOKING_DATE}T07:45`, { status: "cancelled" }),

@@ -373,7 +373,15 @@ function AppointmentCard({
       <p className="appointment-time">{range}</p>
       <p className="appointment-service">{serviceName}</p>
       <p className="appointment-meta">{otherResourceOf(appointment, axis)}</p>
-      <p className="appointment-status">{appointment.status}</p>
+      <p
+        className={
+          appointment.status === "confirmed"
+            ? "appointment-status visually-hidden"
+            : "appointment-status"
+        }
+      >
+        {appointment.status}
+      </p>
       {appointment.status === CANCELLABLE_STATUS && (
         <CancelControl
           appointment={appointment}
