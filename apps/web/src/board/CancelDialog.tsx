@@ -6,8 +6,10 @@ import { appointmentQuery, refreshBookings } from "../api/queries.js";
 import { staffStore } from "../staff/staff-store.js";
 import { datePartOf, localRange } from "../time/local-values.js";
 
+const NO_ANSWER = "No answer from the server. The board has been refreshed: check it.";
+
 function cancelFailure(status: number): string {
-  if (status === 0) return "No answer from the server. The board has been refreshed: check it.";
+  if (status === 0) return NO_ANSWER;
   if (status === 409) return "This appointment has already changed. The board has been refreshed.";
   if (status === 404) return "This appointment was not found.";
   if (status === 503) return "Busy, try again.";
@@ -38,7 +40,7 @@ export function CancelDialog({
   const [failure, setFailure] = useState<string | null>(null);
   const range = localRange(appointment.localStart, appointment.localEnd);
   const refused = changed && !sending;
-  const error = refused ? cancelFailure(409) : failure;
+  const error = refused && failure !== NO_ANSWER ? cancelFailure(409) : failure;
 
   useEffect(() => {
     dialogRef.current?.showModal();
@@ -84,6 +86,9 @@ export function CancelDialog({
       className="cancel-dialog"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-booking`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.repeat) event.preventDefault();
+      }}
       onCancel={(event) => {
         if (sending) event.preventDefault();
       }}

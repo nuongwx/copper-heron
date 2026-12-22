@@ -710,10 +710,47 @@ function refreshBoard(): void {
   fireEvent(window, new Event("visibilitychange"));
 }
 
-function pressEscape(): void {
-  if (fireEvent(cancelDialog(), new Event("cancel", { cancelable: true }))) {
-    fireEvent(cancelDialog(), new Event("close"));
-  }
+function forceClose(): void {
+  const dialog = cancelDialog();
+  if (!(dialog instanceof HTMLDialogElement)) throw new Error("the cancel dialog is not a dialog");
+  act(() => {
+    dialog.close();
+  });
+}
+
+function pressEscape({ repeat = false } = {}): void {
+  if (!fireEvent.keyDown(reasonField(), { key: "Escape", repeat })) return;
+  if (fireEvent(cancelDialog(), new Event("cancel", { cancelable: true }))) forceClose();
+}
+
+function confirmButton(): HTMLElement {
+  return within(cancelDialog()).getByRole("button", { name: "Confirm cancel" });
+}
+
+function dialogAlert(): string {
+  return within(cancelDialog()).getByRole("alert").textContent;
+}
+
+const ALREADY_CHANGED = "This appointment has already changed. The board has been refreshed.";
+const NO_ANSWER = "No answer from the server. The board has been refreshed: check it.";
+
+function holdCancels(): ((response: Response) => void)[] {
+  const answers: ((response: Response) => void)[] = [];
+  server.use(
+    http.post("/api/appointments/:id/cancel", async ({ params, request }) => {
+      api.cancels.push({ id: String(params.id), body: await request.json() });
+      return new Promise<Response>((resolve) => answers.push(resolve));
+    }),
+  );
+  return answers;
+}
+
+async function changeSecondBookingBehindDialog(): Promise<void> {
+  api.appointments = [api.appointments[0]];
+  refreshBoard();
+  await waitFor(() => {
+    expect(within(board()).getAllByRole("article")).toHaveLength(1);
+  });
 }
 
 function secondCancelButton(): HTMLElement {
@@ -764,41 +801,38 @@ test.each(["Escape", "Keep booking"])(
 );
 
 test("a cancel in flight cannot be sent twice or hidden, and each failure keeps the reason", async () => {
-  const answers: ((response: Response) => void)[] = [];
-  server.use(
-    http.post("/api/appointments/:id/cancel", async ({ params, request }) => {
-      api.cancels.push({ id: String(params.id), body: await request.json() });
-      return new Promise<Response>((resolve) => answers.push(resolve));
-    }),
-  );
+  const answers = holdCancels();
   await openDialogOfSecondCard();
   const failures: [Response, string][] = [
     [problemResponse(503, "BUSY"), "Busy, try again."],
-    [
-      problemResponse(409, "STATE_CHANGED"),
-      "This appointment has already changed. The board has been refreshed.",
-    ],
+    [problemResponse(409, "STATE_CHANGED"), ALREADY_CHANGED],
     [problemResponse(404, "NOT_FOUND"), "This appointment was not found."],
-    [HttpResponse.error(), "No answer from the server. The board has been refreshed: check it."],
+    [HttpResponse.error(), NO_ANSWER],
   ];
 
   for (const [index, [response, message]] of failures.entries()) {
-    const confirm = within(cancelDialog()).getByRole("button", { name: "Confirm cancel" });
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
+    fireEvent.click(confirmButton());
+    fireEvent.click(confirmButton());
     await waitFor(() => {
       expect(answers).toHaveLength(index + 1);
     });
-    expect(confirm).toHaveProperty("disabled", true);
-    expect(within(cancelDialog()).getByRole("alert").textContent).toBe("");
+    expect(confirmButton()).toHaveProperty("disabled", true);
+    expect(within(cancelDialog()).getByRole("button", { name: "Keep booking" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(reasonField().readOnly).toBe(true);
+    expect(dialogAlert()).toBe("");
     expect(fireEvent(cancelDialog(), new Event("cancel", { cancelable: true }))).toBe(false);
-    fireEvent(cancelDialog(), new Event("close"));
+    forceClose();
+    expect(cancelDialog()).toHaveProperty("open", true);
     expect(document.activeElement).toBe(reasonField());
 
     answers[index](response);
 
     expect(await within(cancelDialog()).findByText(message)).toBeTruthy();
     expect(reasonField().value).toBe("Wrong car");
+    expect(reasonField().readOnly).toBe(false);
     expect(document.activeElement).toBe(reasonField());
   }
   expect(api.cancels).toEqual(
@@ -821,26 +855,87 @@ test.each([
   ];
   refreshBoard();
 
-  expect(
-    await within(cancelDialog()).findByText(
-      "This appointment has already changed. The board has been refreshed.",
-    ),
-  ).toBeTruthy();
+  expect(await within(cancelDialog()).findByText(ALREADY_CHANGED)).toBeTruthy();
   expect(cancelDialog().textContent).toContain("10:52–11:37");
-  expect(within(cancelDialog()).getByRole("button", { name: "Confirm cancel" })).toHaveProperty(
-    "disabled",
-    true,
-  );
+  expect(confirmButton()).toHaveProperty("disabled", true);
   expect(document.activeElement).toBe(reasonField());
+});
+
+test("Escape held down through a failure leaves it readable, and a new press closes the dialog", async () => {
+  const answers = holdCancels();
+  await openDialogOfSecondCard();
+  fireEvent.click(confirmButton());
+  await waitFor(() => {
+    expect(answers).toHaveLength(1);
+  });
+  pressEscape();
+  pressEscape({ repeat: true });
+  answers[0](problemResponse(503, "BUSY"));
+  await within(cancelDialog()).findByText("Busy, try again.");
+
+  pressEscape({ repeat: true });
+  pressEscape({ repeat: true });
+
+  expect(dialogAlert()).toBe("Busy, try again.");
+  pressEscape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(secondCancelButton());
+});
+
+test.each([
+  { answer: "no answer", response: () => HttpResponse.error(), shown: NO_ANSWER },
+  { answer: "busy", response: () => problemResponse(503, "BUSY"), shown: ALREADY_CHANGED },
+])(
+  "a change seen while sending is held back, and after $answer the dialog says so with Confirm off",
+  async ({ response, shown }) => {
+    const answers = holdCancels();
+    await openDialogOfSecondCard();
+    fireEvent.click(confirmButton());
+    await waitFor(() => {
+      expect(answers).toHaveLength(1);
+    });
+
+    await changeSecondBookingBehindDialog();
+    expect(dialogAlert()).toBe("");
+
+    answers[0](response());
+    expect(await within(cancelDialog()).findByText(shown)).toBeTruthy();
+    expect(dialogAlert()).toBe(shown);
+    expect(confirmButton()).toHaveProperty("disabled", true);
+  },
+);
+
+test("a no-answer message outlives the refresh that shows the change", async () => {
+  const answers = holdCancels();
+  await openDialogOfSecondCard();
+  fireEvent.click(confirmButton());
+  await waitFor(() => {
+    expect(answers).toHaveLength(1);
+  });
+  answers[0](HttpResponse.error());
+  await within(cancelDialog()).findByText(NO_ANSWER);
+  expect(confirmButton()).toHaveProperty("disabled", false);
+
+  await changeSecondBookingBehindDialog();
+
+  expect(dialogAlert()).toBe(NO_ANSWER);
+  expect(confirmButton()).toHaveProperty("disabled", true);
+});
+
+test("a missing-reason message gives way once the booking has changed", async () => {
+  await openDialogOfSecondCard();
+  confirmCancel("");
+  expect(dialogAlert()).toBe("Enter a reason.");
+
+  await changeSecondBookingBehindDialog();
+
+  expect(dialogAlert()).toBe(ALREADY_CHANGED);
+  expect(confirmButton()).toHaveProperty("disabled", true);
 });
 
 test("closing the dialog of a booking a colleague cancelled moves focus to the heading", async () => {
   await openDialogOfSecondCard();
-  api.appointments = [api.appointments[0]];
-  refreshBoard();
-  await waitFor(() => {
-    expect(within(board()).getAllByRole("article")).toHaveLength(1);
-  });
+  await changeSecondBookingBehindDialog();
 
   pressEscape();
 
