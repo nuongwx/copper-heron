@@ -1,11 +1,15 @@
-import { readFile } from "node:fs/promises";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql, type Kysely } from "kysely";
+import { FileMigrationProvider, Migrator } from "kysely/migration";
 import type pg from "pg";
 import { createDb } from "../../src/db/kysely.js";
 import { migrateToLatest } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import type { Database } from "../../src/db/schema.js";
+import { migrationsDirectory } from "../../src/routes/health.js";
 
 export interface TestConnection {
   url: string;
@@ -33,6 +37,19 @@ function asUser(url: string, user: string, password: string): string {
   return signedIn.toString();
 }
 
+export async function migrateThrough(db: Kysely<Database>, newest: string): Promise<void> {
+  const migrator = new Migrator({
+    db,
+    provider: new FileMigrationProvider({
+      fs,
+      path,
+      migrationFolder: fileURLToPath(migrationsDirectory),
+    }),
+  });
+  const { error } = await migrator.migrateTo(newest);
+  if (error !== undefined) throw new Error("Migration failed", { cause: error });
+}
+
 export async function startTestDatabase(
   options: { migrated: boolean } = { migrated: true },
 ): Promise<TestDatabase> {
@@ -43,7 +60,7 @@ export async function startTestDatabase(
     .start();
   const ownerUrl = container.getConnectionUri();
   const owner = connect(ownerUrl);
-  await sql.raw(await readFile(appRoleScript, "utf8")).execute(owner.db);
+  await sql.raw(await fs.readFile(appRoleScript, "utf8")).execute(owner.db);
   if (options.migrated) await migrateToLatest(ownerUrl);
   const app = connect(asUser(ownerUrl, "app", "app"));
   return {

@@ -9,7 +9,12 @@ import { migrateToLatest } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import type { Database } from "../../src/db/schema.js";
 import { testClock } from "../../src/time/clock.js";
-import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
+import {
+  migrateThrough,
+  startTestDatabase,
+  stopTestDatabase,
+  type TestDatabase,
+} from "../support/postgres.js";
 
 let t: TestDatabase;
 
@@ -70,6 +75,14 @@ describe("/ready against a real database", () => {
     } finally {
       await db.destroy();
     }
+  });
+
+  it("a database one migration behind reports migrations not up to date", async () => {
+    await migrateThrough(t.owner.db, "0004_audit_idempotency");
+    expect(await ready(t.app.db)).toEqual({
+      status: 503,
+      body: { status: "not_ready", reason: "migrations not up to date" },
+    });
   });
 
   it("is ready once migrations are applied", async () => {
