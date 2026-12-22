@@ -15,7 +15,7 @@
     "lint": "eslint --no-error-on-unmatched-pattern eslint.config.js packages apps",
     "format": "prettier --write --no-error-on-unmatched-pattern \"*.{json,js,yaml,yml}\" \".github\" packages apps",
     "format:check": "prettier --check --no-error-on-unmatched-pattern \"*.{json,js,yaml,yml}\" \".github\" packages apps",
-    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm format:check && pnpm --filter @app/api db:types:check"
+    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm format:check && pnpm --filter @app/api openapi:check && pnpm --filter @app/api db:types:check"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

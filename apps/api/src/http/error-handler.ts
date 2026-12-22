@@ -1,6 +1,7 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { hasZodFastifySchemaValidationErrors } from "fastify-type-provider-zod";
-import { isBusyError } from "./busy.js";
+import { fieldOf } from "../error-fields.js";
+import { drawRetryAfterSeconds, isBusyError } from "./busy.js";
 import { problemBody, ProblemError } from "./problem.js";
 import { errorStatus, type ErrorCode } from "@app/contract";
 
@@ -19,22 +20,25 @@ export function serializeError(err: unknown): LoggedError {
 
 function describeError(err: unknown): Record<string, unknown> {
   if (!(err instanceof Error)) return { type: "NonError" };
-  const e = err as Error & {
-    code?: unknown;
-    statusCode?: unknown;
-    severity?: unknown;
-    constraint?: unknown;
-    table?: unknown;
-    validation?: unknown;
-  };
-  if (typeof e.code === "string" && sqlState.test(e.code) && typeof e.severity === "string") {
-    return { type: e.name, code: e.code, constraint: e.constraint, table: e.table };
+  const code = fieldOf(err, "code");
+  const statusCode = fieldOf(err, "statusCode");
+  if (
+    typeof code === "string" &&
+    sqlState.test(code) &&
+    typeof fieldOf(err, "severity") === "string"
+  ) {
+    return {
+      type: err.name,
+      code,
+      constraint: fieldOf(err, "constraint"),
+      table: fieldOf(err, "table"),
+    };
   }
-  const isClientError = typeof e.statusCode === "number" && e.statusCode < 500;
-  if (isClientError || e.validation !== undefined || err instanceof ProblemError) {
-    return { type: e.name, code: e.code, statusCode: e.statusCode };
+  const isClientError = typeof statusCode === "number" && statusCode < 500;
+  if (isClientError || fieldOf(err, "validation") !== undefined || err instanceof ProblemError) {
+    return { type: err.name, code, statusCode };
   }
-  return { type: e.name, message: e.message, stack: e.stack };
+  return { type: err.name, message: err.message, stack: err.stack };
 }
 
 function validationPath(instancePath: string): string {
@@ -85,7 +89,7 @@ export function registerProblemHandlers(app: FastifyInstance, random: () => numb
       return send(error.code, error.detail, error.extensions);
     }
     if (isBusyError(error)) {
-      reply.header("retry-after", String(1 + Math.floor(random() * 2)));
+      reply.header("retry-after", String(drawRetryAfterSeconds(random)));
       return send("RESOURCE_BUSY", "Busy, retry shortly");
     }
     if (hasZodFastifySchemaValidationErrors(error)) {
@@ -95,7 +99,7 @@ export function registerProblemHandlers(app: FastifyInstance, random: () => numb
       }));
       return send("VALIDATION_FAILED", "Request validation failed", { errors });
     }
-    const statusCode = (error as FastifyError).statusCode;
+    const statusCode = fieldOf(error, "statusCode");
     if (statusCode === 413) return send("PAYLOAD_TOO_LARGE", "Request body is too large");
     if (statusCode === 415) {
       return send("UNSUPPORTED_MEDIA_TYPE", "Content type is not supported");

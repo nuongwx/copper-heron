@@ -35,3 +35,9 @@ export type AppointmentStatus = Selectable<Appointment>["status"];
 export type BlockedTimeKind = Selectable<BlockedTime>["kind"];
 
 export type VehicleIdentifierType = Selectable<VehicleIdentifier>["type"];
+
+export const LIVE_STATUSES = [
+  "confirmed",
+  "arrived",
+  "completed",
+] as const satisfies readonly AppointmentStatus[];

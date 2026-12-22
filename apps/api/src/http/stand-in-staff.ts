@@ -28,7 +28,9 @@ declare module "fastify" {
 const staffIdSchema = z.guid();
 const apiPrefix = "/api";
 
-function isApiRoute(routeUrl: string | undefined): boolean {
+export const STAND_IN_STAFF_HEADER = "x-dev-staff-id";
+
+export function isApiRoute(routeUrl: string | undefined): boolean {
   return routeUrl === apiPrefix || routeUrl?.startsWith(`${apiPrefix}/`) === true;
 }
 
@@ -39,7 +41,7 @@ export async function registerStandInStaff(
   apiNotFound: RouteHandlerMethod,
 ): Promise<void> {
   const requireStaff = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const header = request.headers["x-dev-staff-id"];
+    const header = request.headers[STAND_IN_STAFF_HEADER];
     const parsed = enabled ? staffIdSchema.safeParse(header) : null;
     const staff = parsed?.success ? await directory.find(parsed.data) : null;
     if (!staff) throw problem("AUTH_REQUIRED", "Staff identity is required");
@@ -48,7 +50,7 @@ export async function registerStandInStaff(
     reply.log = request.log;
   };
 
-  app.decorateRequest("staff", undefined as unknown as StaffMember);
+  app.decorateRequest("staff");
   const requireStaffOnApiRoutes = async (
     request: FastifyRequest,
     reply: FastifyReply,

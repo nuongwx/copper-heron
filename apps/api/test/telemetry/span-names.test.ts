@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { Writable } from "node:stream";
 import { SpanKind } from "@opentelemetry/api";
@@ -5,10 +6,11 @@ import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trac
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { loadConfig } from "../../src/config.js";
+import { loadConfig, type Config } from "../../src/config.js";
 import type { StaffMember } from "../../src/http/stand-in-staff.js";
 import { startTelemetry, type Telemetry } from "../../src/telemetry/start.js";
 import { testClock } from "../../src/time/clock.js";
+import type { TestDatabase } from "../support/postgres.js";
 
 const STAFF_ID = "3f1c2b6e-8a4d-4e0b-9c57-1d2e3f4a5b6c";
 const staff: StaffMember = {
@@ -52,12 +54,41 @@ async function eventually<T>(read: () => T | undefined): Promise<T> {
 
 const exporter = new InMemorySpanExporter();
 let telemetry: Telemetry;
+let config: Config;
 let app: FastifyInstance;
 let baseUrl: string;
 
+interface Trace {
+  spans: ReadableSpan[];
+  body: unknown;
+}
+
+function silentLog(): Writable {
+  return new Writable({
+    write(_chunk, _enc, cb) {
+      cb();
+    },
+  });
+}
+
+function urlOf(server: FastifyInstance): string {
+  const address = server.server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  return `http://127.0.0.1:${String(port)}`;
+}
+
 async function traceOf(path: string, init: RequestInit, status: number): Promise<ReadableSpan[]> {
-  const res = await fetch(`${baseUrl}${path}`, init);
-  await res.text();
+  return (await traceAt(baseUrl, path, init, status)).spans;
+}
+
+async function traceAt(
+  base: string,
+  path: string,
+  init: RequestInit,
+  status: number,
+): Promise<Trace> {
+  const res = await fetch(`${base}${path}`, init);
+  const text = await res.text();
   expect(res.status).toBe(status);
   const traceId = res.headers.get("x-request-id") ?? "";
   await eventually(() =>
@@ -65,7 +96,8 @@ async function traceOf(path: string, init: RequestInit, status: number): Promise
       .getFinishedSpans()
       .find((s) => s.kind === SpanKind.SERVER && s.spanContext().traceId === traceId),
   );
-  return exporter.getFinishedSpans().filter((s) => s.spanContext().traceId === traceId);
+  const spans = exporter.getFinishedSpans().filter((s) => s.spanContext().traceId === traceId);
+  return { spans, body: text === "" ? null : JSON.parse(text) };
 }
 
 function isFastifySpan(span: ReadableSpan): boolean {
@@ -74,7 +106,7 @@ function isFastifySpan(span: ReadableSpan): boolean {
 }
 
 beforeAll(async () => {
-  const config = loadConfig({
+  config = loadConfig({
     NODE_ENV: "test",
     DATABASE_URL: "postgres://x",
     MIGRATION_DATABASE_URL: "postgres://x",
@@ -91,11 +123,7 @@ beforeAll(async () => {
     clock: testClock("2026-12-18T10:00:00Z"),
     random: () => 0.1,
     staffDirectory: { find: (id) => Promise.resolve(id === STAFF_ID ? staff : null) },
-    logStream: new Writable({
-      write(_chunk, _enc, cb) {
-        cb();
-      },
-    }),
+    logStream: silentLog(),
   });
   app.get("/api/_test/ok", () => ({ ok: true }));
   app.post("/api/_test/validated", { schema: { body: z.object({ count: z.number() }) } }, () => ({
@@ -112,9 +140,7 @@ beforeAll(async () => {
     { prefix: "/_test/unnamed" },
   );
   await app.listen({ port: 0, host: "127.0.0.1" });
-  const address = app.server.address();
-  const port = typeof address === "object" && address !== null ? address.port : 0;
-  baseUrl = `http://127.0.0.1:${String(port)}`;
+  baseUrl = urlOf(app);
 });
 
 afterAll(async () => {
@@ -163,5 +189,86 @@ describe("span names", { timeout: TEST_LIMIT_MS }, () => {
     expect(fastifySpans.length).toBeGreaterThan(0);
     expect(spans.map((s) => s.name).filter((name) => sourceText.test(name))).toEqual([]);
     expect(fastifySpans.map((s) => s.name).filter((name) => !readableName.test(name))).toEqual([]);
+  });
+});
+
+describe("span names on the database-backed route groups", { timeout: TEST_LIMIT_MS }, () => {
+  const NOW = "2027-01-13T07:00:00Z";
+  let database: TestDatabase | undefined;
+  let routesApp: FastifyInstance | undefined;
+  let routesUrl: string;
+  let ids: typeof import("../../src/seed/fixtures.js");
+
+  beforeAll(async () => {
+    const postgres = await import("../support/postgres.js");
+    ids = await import("../../src/seed/fixtures.js");
+    const { buildApp } = await import("../../src/app.js");
+    const { seed } = await import("../../src/seed/seed.js");
+    const { createStaffDirectory } = await import("../../src/staff/staff-directory.js");
+    database = await postgres.startTestDatabase();
+    await seed(database.owner.db, Temporal.Instant.from(NOW));
+    routesApp = await buildApp({
+      config,
+      db: database.app.db,
+      clock: testClock(NOW),
+      random: () => 0.1,
+      staffDirectory: createStaffDirectory(database.app.db),
+      logStream: silentLog(),
+    });
+    await routesApp.listen({ port: 0, host: "127.0.0.1" });
+    routesUrl = urlOf(routesApp);
+  }, TEST_LIMIT_MS);
+
+  afterAll(async () => {
+    await routesApp?.close();
+    const { stopTestDatabase } = await import("../support/postgres.js");
+    await stopTestDatabase(database);
+  });
+
+  it("dealerships, availability, booking and cancel spans carry no source text", async () => {
+    const headers = { "x-dev-staff-id": ids.RILEY_ID };
+    const json = { ...headers, "content-type": "application/json" };
+    const riverside = ids.RIVERSIDE_ID;
+    const oil = ids.SEED_IDS.serviceTypes.oil;
+    const dealerships = await traceAt(routesUrl, "/api/dealerships", { headers }, 200);
+    const availability = await traceAt(
+      routesUrl,
+      `/api/dealerships/${riverside}/availability?serviceTypeId=${oil}&date=2027-01-13`,
+      { headers },
+      200,
+    );
+    const booking = await traceAt(
+      routesUrl,
+      "/api/appointments",
+      {
+        method: "POST",
+        headers: { ...json, "idempotency-key": randomUUID() },
+        body: JSON.stringify({
+          dealershipId: riverside,
+          serviceTypeId: oil,
+          localStart: "2027-01-13T10:00",
+          vehicle: { identifiers: [{ type: "vin", value: "WVWZZZ1KZ00000001" }] },
+          contact: { name: "Span Check", email: "span.check@example.test" },
+        }),
+      },
+      201,
+    );
+    const appointmentId = z.object({ id: z.uuid() }).parse(booking.body).id;
+    const cancel = await traceAt(
+      routesUrl,
+      `/api/appointments/${appointmentId}/cancel`,
+      { method: "POST", headers: json, body: JSON.stringify({ reason: "Span check" }) },
+      200,
+    );
+    const spans = [dealerships, availability, booking, cancel].flatMap((trace) => trace.spans);
+
+    expect(spans.map((s) => s.name).filter((name) => sourceText.test(name))).toEqual([]);
+    const fastifySpans = spans.filter(isFastifySpan);
+    expect(fastifySpans.length).toBeGreaterThan(0);
+    expect(fastifySpans.map((s) => s.name).filter((name) => !readableName.test(name))).toEqual([]);
+    const hookAttributes = fastifySpans.map((s) => String(s.attributes["hook.name"]));
+    expect(hookAttributes.filter((name) => sourceText.test(name))).toEqual([]);
+    expect(hookAttributes.filter((name) => !readableName.test(name))).toEqual([]);
+    expect(hookAttributes.filter((name) => name === "apiRoutes - route-handler")).toHaveLength(4);
   });
 });

@@ -61,6 +61,16 @@ export async function shutdownWithin(
   }
 }
 
+const statusMessageRemover: SpanProcessor = {
+  onStart: () => undefined,
+  onEnding(span) {
+    if (span.status.message !== undefined) span.setStatus({ code: span.status.code });
+  },
+  onEnd: () => undefined,
+  forceFlush: () => Promise.resolve(),
+  shutdown: () => Promise.resolve(),
+};
+
 function spanProcessorFor(overrides: TelemetryOverrides): SpanProcessor {
   if (overrides.spanExporter) return new SimpleSpanProcessor({ exporter: overrides.spanExporter });
   return new BatchSpanProcessor({ exporter: new OTLPTraceExporter() });
@@ -72,7 +82,7 @@ export function startTelemetry(config: Config, overrides: TelemetryOverrides = {
   const sdk = new NodeSDK({
     serviceName: TELEMETRY_NAME,
     textMapPropagator: null,
-    spanProcessors: [spanProcessorFor(overrides)],
+    spanProcessors: [statusMessageRemover, spanProcessorFor(overrides)],
     metricReaders: [
       new PrometheusExporter({
         host: config.metricsListenHost,
