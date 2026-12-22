@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     staffDirectory: createStaffDirectory(db),
   });
   pool.on("error", (err) => {
-    app.log.error({ err }, "idle database connection failed");
+    app.log.error({ err }, "database connection lost");
   });
   stopOn("SIGTERM", app, pool, config);
   stopOn("SIGINT", app, pool, config);

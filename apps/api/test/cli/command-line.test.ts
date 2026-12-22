@@ -134,6 +134,63 @@ describe("command-line failures", () => {
   );
 });
 
+describe("a connection Postgres ends under a command", () => {
+  function expectReportedLoss(run: CliRun): void {
+    expect(run.exitCode).toBe(1);
+    const report: unknown = JSON.parse(run.stderr);
+    expect(report).toBeTypeOf("object");
+    expect(run.stderr).not.toContain("node:events");
+  }
+
+  beforeAll(async () => {
+    await sql
+      .raw(
+        `create function end_session_on_ddl() returns event_trigger language plpgsql as $$ begin perform pg_terminate_backend(pg_backend_pid()); end $$`,
+      )
+      .execute(t.owner.db);
+    await sql
+      .raw(
+        `create function end_session_on_write() returns trigger language plpgsql as $$ begin perform pg_terminate_backend(pg_backend_pid()); return null; end $$`,
+      )
+      .execute(t.owner.db);
+  });
+
+  it(
+    "migrate reports it as one safe line",
+    async () => {
+      await sql`create event trigger end_session on ddl_command_start when tag in ('REVOKE') execute function end_session_on_ddl()`.execute(
+        t.owner.db,
+      );
+      try {
+        expectReportedLoss(await runCli("src/db/migrate.ts", {}));
+      } finally {
+        await sql`drop event trigger end_session`.execute(t.owner.db);
+      }
+    },
+    CLI_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["seed", "insert", "src/seed/run.ts"],
+    ["reset", "truncate", "src/seed/reset.ts"],
+  ])(
+    "%s reports it as one safe line",
+    async (_command, write, script) => {
+      await sql`create trigger end_session before ${sql.raw(write)} on dealer_group for each statement execute function end_session_on_write()`.execute(
+        t.owner.db,
+      );
+      try {
+        expectReportedLoss(
+          await runCli(script, { ALLOW_DB_RESET: "true", NODE_ENV: "development" }),
+        );
+      } finally {
+        await sql`drop trigger end_session on dealer_group`.execute(t.owner.db);
+      }
+    },
+    CLI_TIMEOUT_MS,
+  );
+});
+
 describe("command-line database setting", () => {
   for (const script of ["src/db/migrate.ts", "src/seed/run.ts", "src/seed/reset.ts"]) {
     it(
