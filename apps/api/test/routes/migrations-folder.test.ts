@@ -53,6 +53,7 @@ describe("migration names for /ready", () => {
       "0002_people_vehicles",
       "0003_appointments",
       "0004_audit_idempotency",
+      "0005_blocked_time_day_index",
     ]);
     expect(await newestMigrationName(migrationsDirectory)).toBe(names.at(-1));
   });

@@ -1,8 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrateToLatest } from "../../src/db/migrate.js";
-import { startTestDatabase, stopTestDatabase, type TestDatabase } from "../support/postgres.js";
+import type { Database } from "../../src/db/schema.js";
+import {
+  migrateThrough,
+  startTestDatabase,
+  stopTestDatabase,
+  type TestDatabase,
+} from "../support/postgres.js";
 
 let t: TestDatabase;
 
@@ -21,6 +27,46 @@ async function insertGroup(name: string): Promise<string> {
   await t.app.db.insertInto("dealer_group").values({ id, name, region: "uk" }).execute();
   return id;
 }
+
+async function insertAuditEntry(db: Kysely<Database>): Promise<string> {
+  const groupId = randomUUID();
+  const staffId = randomUUID();
+  await db
+    .insertInto("dealer_group")
+    .values({ id: groupId, name: "Audited group", region: "uk" })
+    .execute();
+  await db
+    .insertInto("staff_member")
+    .values({ id: staffId, dealer_group_id: groupId, display_name: "Riley" })
+    .execute();
+  const { id } = await db
+    .insertInto("audit_entry")
+    .values({
+      dealer_group_id: groupId,
+      actor_staff_id: staffId,
+      channel: "staff",
+      request_id: "req-1",
+      entity_type: "appointment",
+      entity_id: randomUUID(),
+      action: "created",
+      changes: JSON.stringify({}),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  return id;
+}
+
+async function auditActions(db: Kysely<Database>, id: string): Promise<string[]> {
+  const rows = await db.selectFrom("audit_entry").select("action").where("id", "=", id).execute();
+  return rows.map((row) => row.action);
+}
+
+const auditRewrites = [
+  ["update", sql`update audit_entry set action = 'rewritten'`],
+  ["update of one column", sql`update audit_entry set changes = '{}'`],
+  ["delete", sql`delete from audit_entry`],
+  ["truncate", sql`truncate table audit_entry`],
+] as const;
 
 beforeAll(async () => {
   t = await startTestDatabase();
@@ -106,29 +152,60 @@ describe("the app database user", () => {
   });
 
   it("writes an audit entry, drawing its id from the identity sequence", async () => {
-    const groupId = await insertGroup("Audited group");
-    const staffId = randomUUID();
-    await t.app.db
-      .insertInto("staff_member")
-      .values({ id: staffId, dealer_group_id: groupId, display_name: "Riley" })
-      .execute();
-    const entry = await t.app.db
-      .insertInto("audit_entry")
-      .values({
-        dealer_group_id: groupId,
-        actor_staff_id: staffId,
-        channel: "staff",
-        request_id: "req-1",
-        entity_type: "appointment",
-        entity_id: randomUUID(),
-        action: "created",
-        changes: JSON.stringify({}),
-      })
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    const id = await insertAuditEntry(t.app.db);
     expect(
-      await t.app.db.selectFrom("audit_entry").select("id").where("id", "=", entry.id).execute(),
-    ).toEqual([{ id: entry.id }]);
+      await t.app.db.selectFrom("audit_entry").select("id").where("id", "=", id).execute(),
+    ).toEqual([{ id }]);
+  });
+
+  describe("on the audit trail", () => {
+    it.each(auditRewrites)("is refused %s", async (_action, statement) => {
+      const id = await insertAuditEntry(t.app.db);
+      expect(await failureOf(statement.execute(t.app.db))).toMatchObject(refused);
+      expect(await auditActions(t.app.db, id)).toEqual(["created"]);
+    });
+
+    it("stays refused after a later migrate run, and can still insert and read", async () => {
+      await migrateToLatest(t.owner.url);
+      for (const [, statement] of auditRewrites) {
+        expect(await failureOf(statement.execute(t.app.db))).toMatchObject(refused);
+      }
+      expect(await auditActions(t.app.db, await insertAuditEntry(t.app.db))).toEqual(["created"]);
+    });
+
+    it("a migrate run withdraws rewrites from every role, column rights and re-grants included", async () => {
+      await sql`create role renamed_api`.execute(t.owner.db);
+      await sql`create role column_writer`.execute(t.owner.db);
+      await sql`create role second_hand`.execute(t.owner.db);
+      await sql`grant select, insert, update on audit_entry to renamed_api with grant option`.execute(
+        t.owner.db,
+      );
+      await sql`grant update (action) on audit_entry to column_writer`.execute(t.owner.db);
+      await sql`grant update (changes) on audit_entry to public`.execute(t.owner.db);
+      await t.owner.db.connection().execute(async (owner) => {
+        await sql`set role renamed_api`.execute(owner);
+        await sql`grant update on audit_entry to second_hand`.execute(owner);
+        await sql`reset role`.execute(owner);
+      });
+      const roles = ["app", "renamed_api", "column_writer", "second_hand"];
+      const updaters = async () => {
+        const { rows } = await sql<{ role: string }>`
+          select role from unnest(${roles}::text[]) as role
+          where has_any_column_privilege(role, 'audit_entry', 'UPDATE')
+        `.execute(t.owner.db);
+        return rows.map((row) => row.role);
+      };
+      expect(await updaters()).toEqual(roles);
+
+      await migrateToLatest(t.owner.url);
+
+      expect(await updaters()).toEqual([]);
+      const kept = await sql<{ reads: boolean; inserts: boolean }>`
+        select has_table_privilege('renamed_api', 'audit_entry', 'SELECT') as reads,
+          has_table_privilege('renamed_api', 'audit_entry', 'INSERT') as inserts
+      `.execute(t.owner.db);
+      expect(kept.rows).toEqual([{ reads: true, inserts: true }]);
+    });
   });
 
   describe.each([
@@ -190,5 +267,30 @@ describe("the app database user", () => {
     } finally {
       await sql`drop table later_addition`.execute(t.owner.db);
     }
+  });
+});
+
+describe("a database that ran the first four migrations and holds audit entries", () => {
+  let upgraded: TestDatabase;
+
+  beforeAll(async () => {
+    upgraded = await startTestDatabase({ migrated: false });
+    await migrateThrough(upgraded.owner.db, "0004_audit_idempotency");
+  });
+
+  afterAll(() => stopTestDatabase(upgraded));
+
+  it("loses the app user's audit updates on the next migrate and keeps its entries", async () => {
+    const earlier = await insertAuditEntry(upgraded.app.db);
+    await sql`update audit_entry set action = action`.execute(upgraded.app.db);
+
+    await migrateToLatest(upgraded.owner.url);
+
+    for (const [, statement] of auditRewrites) {
+      expect(await failureOf(statement.execute(upgraded.app.db))).toMatchObject(refused);
+    }
+    expect(await auditActions(upgraded.app.db, earlier)).toEqual(["created"]);
+    const later = await insertAuditEntry(upgraded.app.db);
+    expect(await auditActions(upgraded.app.db, later)).toEqual(["created"]);
   });
 });

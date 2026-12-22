@@ -12,21 +12,39 @@ import { runCommandLine } from "../command-line.js";
 
 const migrationFolder = path.join(import.meta.dirname, "migrations");
 const migrationTables = [DEFAULT_MIGRATION_TABLE, DEFAULT_MIGRATION_LOCK_TABLE];
+const appendOnlyTables = ["audit_entry"];
 
-async function withdrawMigrationTableWrites(db: Kysely<unknown>): Promise<void> {
-  const { rows } = await sql<{ grantee: string }>`
-    select distinct grantee from information_schema.role_table_grants
-    where table_schema = current_schema()
-      and table_name in (${sql.join(migrationTables)})
-      and privilege_type in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
-      and grantor = current_user
-      and grantee not in (current_user, 'PUBLIC')
+type Write = "insert" | "update" | "delete" | "truncate";
+
+async function rolesGrantedOn(db: Kysely<unknown>, tables: string[]): Promise<string[]> {
+  const { rows } = await sql<{ role: string }>`
+    select distinct pg_get_userbyid(acl.grantee) as role
+    from pg_class c
+    cross join lateral (
+      select grantee from aclexplode(c.relacl)
+      union all
+      select on_column.grantee
+      from pg_attribute a
+      cross join lateral aclexplode(a.attacl) as on_column
+      where a.attrelid = c.oid
+    ) as acl
+    where c.oid = any(${tables}::text[]::regclass[])
+      and acl.grantee not in (0, c.relowner)
   `.execute(db);
-  const grantees = [sql`public`, ...rows.map(({ grantee }) => sql.id(grantee))];
+  return rows.map(({ role }) => role);
+}
+
+async function withdrawWrites(
+  db: Kysely<unknown>,
+  tables: string[],
+  writes: Write[],
+): Promise<void> {
+  const roles = await rolesGrantedOn(db, tables);
   await sql`
-    revoke insert, update, delete, truncate
-    on table ${sql.join(migrationTables.map((table) => sql.table(table)))}
-    from ${sql.join(grantees)}
+    revoke ${sql.join(writes.map((write) => sql.raw(write)))}
+    on table ${sql.join(tables.map((table) => sql.table(table)))}
+    from ${sql.join([sql`public`, ...roles.map((role) => sql.id(role))])}
+    cascade
   `.execute(db);
 }
 
@@ -41,7 +59,8 @@ export async function migrateToLatest(url: string): Promise<void> {
     });
     const { error } = await migrator.migrateToLatest();
     if (error !== undefined) throw new Error("Migration failed", { cause: error });
-    await withdrawMigrationTableWrites(db);
+    await withdrawWrites(db, migrationTables, ["insert", "update", "delete", "truncate"]);
+    await withdrawWrites(db, appendOnlyTables, ["update", "delete", "truncate"]);
   } finally {
     await db.destroy();
   }
