@@ -25,6 +25,7 @@
   "dependencies": {
     "@app/contract": "workspace:*",
     "@fastify/otel": "1.0.3",
+    "@fastify/static": "11.0.0",
     "@fastify/swagger": "9.10.0",
     "@fastify/swagger-ui": "6.1.5",
     "@opentelemetry/api": "1.10.0",

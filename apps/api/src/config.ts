@@ -34,6 +34,7 @@ const EnvSchema = z.object({
   TELEMETRY_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(2000),
   REQUEST_HASH_SECRET: z.string().min(1),
   LOG_LEVEL: z.string().default("info"),
+  WEB_DIST: z.string().min(1).optional(),
 });
 
 export interface Config {
@@ -54,6 +55,7 @@ export interface Config {
   telemetryShutdownTimeoutMs: number;
   requestHashSecret: string;
   logLevel: string;
+  webDist: string | null;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -84,5 +86,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     telemetryShutdownTimeoutMs: e.TELEMETRY_SHUTDOWN_TIMEOUT_MS,
     requestHashSecret: e.REQUEST_HASH_SECRET,
     logLevel: e.LOG_LEVEL,
+    webDist: e.WEB_DIST ?? null,
   };
 }

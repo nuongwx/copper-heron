@@ -161,7 +161,7 @@ const technicians: TechnicianSeed[] = [
   })),
 ];
 
-const staff = [
+export const seededStaff = [
   {
     id: ids.staff.riley,
     dealerGroupId: ids.dealerGroups.northfield,
@@ -384,7 +384,7 @@ async function insertStaff(trx: Transaction<Database>): Promise<void> {
   await trx
     .insertInto("staff_member")
     .values(
-      staff.map((member) => ({
+      seededStaff.map((member) => ({
         id: member.id,
         dealer_group_id: member.dealerGroupId,
         display_name: member.name,
@@ -395,7 +395,7 @@ async function insertStaff(trx: Transaction<Database>): Promise<void> {
   await trx
     .insertInto("staff_dealership")
     .values(
-      staff.flatMap((member) =>
+      seededStaff.flatMap((member) =>
         member.dealershipIds.map((dealershipId) => ({
           dealer_group_id: member.dealerGroupId,
           staff_id: member.id,

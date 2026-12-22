@@ -49,6 +49,7 @@ describe("loadConfig", () => {
       dbPoolMax: 20,
       dbConnectTimeoutMs: 2000,
       telemetryShutdownTimeoutMs: 2000,
+      webDist: null,
     });
   });
 
