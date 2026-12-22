@@ -78,6 +78,8 @@ Open http://127.0.0.1:3000/docs to read the `/api` routes with their request, re
 
 ### Make a booking
 
+If 13 January 2027 has passed, change `localStart` to a weekday in the next 60 days first.
+
 ```sh
 curl -i http://127.0.0.1:3000/api/appointments \
   -H 'x-dev-staff-id: 80000000-0000-4000-8000-000000000001' \
@@ -92,7 +94,7 @@ curl -i http://127.0.0.1:3000/api/appointments \
   }'
 ```
 
-Use a weekday in the next 60 days. Send it again and the same booking comes back, with `idempotency-replayed: true`. If you change the date, change the key too.
+Send it again and the same booking comes back, with `idempotency-replayed: true`. If you change the date, change the key too.
 
 ### Walk through the API
 
@@ -145,7 +147,7 @@ pnpm dev                         # contract watch, API on :3000 (tsx), web on Vi
 
 Open the web app at http://localhost:5173, where Vite serves it. In dev the API on :3000 serves only `/api`, `/docs`, `/health` and `/ready`.
 
-`.env.example` lists the main settings with example values; the API's other settings, with their defaults, are in `apps/api/src/config.ts`. Compose also sets `OTEL_EXPORTER_OTLP_ENDPOINT`, the address for traces. Nothing reads a `.env` file: the package scripts and compose set the values. `ALLOW_DB_RESET=true pnpm --filter @app/api db:reset` empties every table except the migration history, staff included, so run `db:seed` afterwards (it refuses without the flag and always under `NODE_ENV=production`). `SERVER_TIMING=true`, already set by compose and `pnpm dev`, turns on the `Server-Timing` header.
+`.env.example` lists the main settings with example values; the API's other settings, with their defaults, are in `apps/api/src/config.ts`. Compose also sets `OTEL_EXPORTER_OTLP_ENDPOINT`, the address for traces. Nothing reads a `.env` file: the package scripts and compose set the values. `ALLOW_DB_RESET=true pnpm --filter @app/api db:reset` empties every table except the migration history, staff included, so run `db:seed` afterwards. `db:reset` refuses without the flag, and always under `NODE_ENV=production`. `SERVER_TIMING=true`, already set by compose and `pnpm dev`, turns on the `Server-Timing` header.
 
 ## Tests
 
@@ -161,7 +163,7 @@ This runs the type check, lint, all tests, the format check, and two checks that
 | Suite                                  | Coverage                                                                                                                                                                                                          |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/contract`                    | Request shapes: local dates and times, VIN format and the US check digit, contact rules                                                                                                                           |
-| `apps/api` unit                        | Time rules (DST gaps and overlaps, windows, grid, hours), day model and free starts, normalising of names and numbers, lock keys, deadlines                                                                       |
+| `apps/api` unit                        | Time rules (DST gaps and overlaps, windows, grid, hours), day model and free starts, normalising of emails, phone numbers and vehicle identifiers, lock keys, deadlines                                           |
 | `apps/api` integration (real Postgres) | Exclusion constraints and composite keys, database privileges, customer and car matching, booking, refusals and alternatives, repeated requests, cancel, day board, no personal data in logs or traces            |
 | `apps/api` concurrency                 | Twenty bookings at once for one slot create exactly one; capacity is filled and never exceeded; booking against cancel and against blocked time in both orders; one key used in parallel books once; no deadlocks |
 | `apps/web`                             | Request key handling (no double booking on double submit, timeout or retry), dealership-local time regardless of browser zone, inspector and race button                                                          |
