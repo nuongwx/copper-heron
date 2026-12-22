@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -71,14 +71,24 @@ function cardCell(name: string): HTMLTableCellElement {
   return cell;
 }
 
-function cancelledList(): HTMLElement {
-  return within(board()).getByRole("list", { name: "Cancelled" });
+function cancelledLine(count: number): HTMLElement {
+  return within(board()).getByText(`Cancelled (${String(count)})`);
+}
+
+function isCancelledListOpen(): boolean {
+  const details = board().querySelector("details");
+  if (details === null) throw new Error("no cancelled line");
+  return details.open;
 }
 
 function entryTexts(): (string | null)[][] {
-  return within(cancelledList())
-    .getAllByRole("listitem")
+  return within(board())
+    .getAllByRole("listitem", { hidden: true })
     .map((entry) => Array.from(entry.children).map((part) => part.textContent));
+}
+
+async function waitForToggle(): Promise<void> {
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 }
 
 function rowTimeOf(cell: HTMLTableCellElement): string | null {
@@ -418,7 +428,7 @@ test("a cancelled booking leaves the grid for the list and never widens its colu
   }
 });
 
-test("the cancelled list has a heading and shows every cancelled booking in time order", async () => {
+test("cancelled bookings sit behind one closed line above the grid, in time order", async () => {
   api.appointments.push(
     appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`, { status: "cancelled" }),
     appointmentAt(`${BOOKING_DATE}T11:00`, `${BOOKING_DATE}T11:30`, {
@@ -432,7 +442,17 @@ test("the cancelled list has a heading and shows every cancelled booking in time
   renderApp();
   await openBoardOn(BOOKING_DATE);
 
-  expect(await within(board()).findByRole("heading", { name: "Cancelled", level: 3 })).toBeTruthy();
+  await within(board()).findByText("Cancelled (2)");
+  const line = cancelledLine(2);
+  expect(line.tagName).toBe("SUMMARY");
+  expect(isCancelledListOpen()).toBe(false);
+  const table = within(board()).getByRole("table");
+  expect(line.compareDocumentPosition(table)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+  fireEvent.click(line);
+
+  expect(isCancelledListOpen()).toBe(true);
+  expect(within(board()).getByRole("list", { name: "Cancelled (2)" })).toBeTruthy();
   expect(entryTexts()).toEqual([
     ["09:30–10:15", "Wheel alignment", "Alignment 1 · Ana", "cancelled"],
     ["11:00–11:30", "Oil change", "Lift 1 · Ben", "cancelled"],
@@ -440,7 +460,7 @@ test("the cancelled list has a heading and shows every cancelled booking in time
   expect(within(board()).queryByRole("article")).toBeNull();
 });
 
-test("a day without a cancelled booking has no cancelled list and no heading", async () => {
+test("a day without a cancelled booking has no cancelled line", async () => {
   api.appointments.push(
     ...(["confirmed", "arrived", "completed"] as const).map((status, index) =>
       appointmentAt(
@@ -457,8 +477,91 @@ test("a day without a cancelled booking has no cancelled list and no heading", a
   await openBoardOn(BOOKING_DATE);
 
   expect(await within(board()).findAllByRole("article")).toHaveLength(3);
-  expect(within(board()).queryByRole("list")).toBeNull();
-  expect(within(board()).queryByRole("heading", { name: "Cancelled" })).toBeNull();
+  expect(board().querySelector("details")).toBeNull();
+  expect(within(board()).queryByText(/^Cancelled/)).toBeNull();
+});
+
+async function cancelCard(name: string): Promise<void> {
+  const card = await within(board()).findByRole("article", { name });
+  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+  fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
+    target: { value: "Customer called" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+}
+
+function answerCancelsById(): void {
+  server.use(
+    http.post("/api/appointments/:id/cancel", ({ params }) => {
+      api.appointments = api.appointments.map((appointment) =>
+        appointment.id === params.id
+          ? { ...appointment, status: "cancelled" as const }
+          : appointment,
+      );
+      return HttpResponse.json(
+        api.appointments.find((appointment) => appointment.id === params.id),
+      );
+    }),
+  );
+}
+
+test("the first cancellation of a day adds a closed line, and an opened list stays open after the next", async () => {
+  api.appointments.push(
+    appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`),
+    appointmentAt(`${BOOKING_DATE}T11:00`, `${BOOKING_DATE}T11:45`, { id: OTHER_ID }),
+  );
+  answerCancelsById();
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+
+  await cancelCard("09:30–10:15 Wheel alignment");
+  await within(board()).findByText("Cancelled (1)");
+  expect(isCancelledListOpen()).toBe(false);
+  expect(boardStatus().textContent).toBe("Cancelled 09:30–10:15 Wheel alignment.");
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Day board" }));
+
+  fireEvent.click(cancelledLine(1));
+  await waitForToggle();
+  await cancelCard("11:00–11:45 Wheel alignment");
+  await within(board()).findByText("Cancelled (2)");
+
+  expect(isCancelledListOpen()).toBe(true);
+  expect(entryTexts()).toHaveLength(2);
+});
+
+test("an opened list stays open across views, days, dealerships and a day that had no line", async () => {
+  api.appointments.push(
+    appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`, { status: "cancelled" }),
+    appointmentAt("2027-07-15T09:30", "2027-07-15T10:15", { id: OTHER_ID }),
+  );
+  answerCancelsById();
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  fireEvent.click(await within(board()).findByText("Cancelled (1)"));
+  await waitForToggle();
+
+  fireEvent.click(within(board()).getByLabelText("Technicians"));
+  expect(isCancelledListOpen()).toBe(true);
+
+  fireEvent.change(screen.getByLabelText("Board dealership"), { target: { value: HILLTOP.id } });
+  await waitFor(() => {
+    expect(api.boardDealerships.at(-1)).toBe(HILLTOP.id);
+  });
+  await within(board()).findByText("Cancelled (1)");
+  expect(isCancelledListOpen()).toBe(true);
+
+  fireEvent.change(inputByLabel("Board date"), { target: { value: "2027-07-15" } });
+  await within(board()).findByRole("article");
+  expect(board().querySelector("details")).toBeNull();
+  await cancelCard("09:30–10:15 Wheel alignment");
+  await within(board()).findByText("Cancelled (1)");
+  expect(isCancelledListOpen()).toBe(true);
+
+  fireEvent.click(cancelledLine(1));
+  await waitForToggle();
+  fireEvent.change(inputByLabel("Board date"), { target: { value: BOOKING_DATE } });
+  await within(board()).findByText("Cancelled (1)");
+  expect(isCancelledListOpen()).toBe(false);
 });
 
 test("a cancelled booking does not stretch the hours the grid draws", async () => {

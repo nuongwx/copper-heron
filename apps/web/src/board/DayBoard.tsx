@@ -419,6 +419,7 @@ export function DayBoard({
   const viewKey = `${dealership.id} ${date}`;
   const [announcement, setAnnouncement] = useState<BoardAnnouncement | null>(null);
   const cancelForms = useCancelForms(viewKey);
+  const [cancelledOpen, setCancelledOpen] = useState(false);
   if (announcement !== null && announcement.viewKey !== viewKey) setAnnouncement(null);
   const axisName = useId();
   const dealershipFieldId = useId();
@@ -514,6 +515,12 @@ export function DayBoard({
       )}
       {board.data !== undefined && (
         <>
+          <CancelledList
+            appointments={board.data.appointments}
+            serviceNameOf={serviceNameOf}
+            open={cancelledOpen}
+            onToggle={setCancelledOpen}
+          />
           <BoardTable
             board={board.data}
             axis={axis}
@@ -526,7 +533,6 @@ export function DayBoard({
               onCancelFinished?.();
             }}
           />
-          <CancelledList appointments={board.data.appointments} serviceNameOf={serviceNameOf} />
         </>
       )}
     </div>
@@ -643,16 +649,24 @@ function BoardTable({
 interface CancelledListProps {
   appointments: readonly Appointment[];
   serviceNameOf: (serviceTypeId: string) => string;
+  open: boolean;
+  onToggle: (open: boolean) => void;
 }
 
-function CancelledList({ appointments, serviceNameOf }: CancelledListProps) {
-  const headingId = useId();
+function CancelledList({ appointments, serviceNameOf, open, onToggle }: CancelledListProps) {
+  const summaryId = useId();
   const cancelled = appointments.filter(isCancelled);
   if (cancelled.length === 0) return null;
   return (
-    <div className="cancelled">
-      <h3 id={headingId}>Cancelled</h3>
-      <ul className="cancelled-list" aria-labelledby={headingId}>
+    <details
+      className="cancelled"
+      open={open}
+      onToggle={(event) => {
+        onToggle(event.currentTarget.open);
+      }}
+    >
+      <summary id={summaryId}>{`Cancelled (${String(cancelled.length)})`}</summary>
+      <ul className="cancelled-list" aria-labelledby={summaryId}>
         {cancelled.map((appointment) => (
           <li key={appointment.id} className="appointment status-cancelled">
             <p className="appointment-time">
@@ -666,6 +680,6 @@ function CancelledList({ appointments, serviceNameOf }: CancelledListProps) {
           </li>
         ))}
       </ul>
-    </div>
+    </details>
   );
 }

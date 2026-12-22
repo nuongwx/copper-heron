@@ -421,17 +421,21 @@ legend {
 }
 
 .cancelled {
-  margin-top: 0.75rem;
+  margin-bottom: 0.5rem;
 }
 
-.cancelled h3 {
-  margin: 0 0 0.25rem;
+.cancelled summary {
+  width: fit-content;
+  padding: 0.25rem;
+  border-radius: 4px;
   font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .cancelled-list {
   list-style: none;
-  margin: 0;
+  margin: 0.25rem 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
