@@ -17,6 +17,7 @@ import {
   inputByLabel,
   installScrollSpy,
   OIL,
+  problemResponse,
   referenceHandlers,
   renderApp,
   RIVERSIDE,
@@ -510,6 +511,147 @@ test.each([
     }
   },
 );
+
+test("cards in a shared cell follow their start times and share it by duration", async () => {
+  api.appointments.push(
+    appointmentAt(`${BOOKING_DATE}T10:52`, `${BOOKING_DATE}T12:22`, { id: OTHER_ID }),
+    appointmentAt(`${BOOKING_DATE}T10:07`, `${BOOKING_DATE}T10:52`),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+
+  const cards = await within(board()).findAllByRole("article");
+  expect(cards.map((card) => [card.getAttribute("aria-label"), card.style.flexGrow])).toEqual([
+    ["10:07–10:52 Wheel alignment", "45"],
+    ["10:52–12:22 Wheel alignment", "90"],
+  ]);
+});
+
+test("a booking that ends after midnight fills its column to the end of the day", async () => {
+  api.appointments.push(appointmentAt(`${BOOKING_DATE}T23:15`, "2027-07-15T00:30"));
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+
+  const card = await within(board()).findByRole("article");
+  const cell = card.closest("td");
+  if (cell === null) throw new Error("card outside a cell");
+  expect(rowTimeOf(cell)).toBe("23:15");
+  expect(cell.rowSpan).toBe(3);
+  expect(card.style.flexGrow).toBe("45");
+  expect(rowHeaders().at(-1)).toBe("23:45");
+});
+
+function pushRowSharingBookings(): void {
+  api.appointments.push(
+    appointmentAt(`${BOOKING_DATE}T10:07`, `${BOOKING_DATE}T10:52`),
+    appointmentAt(`${BOOKING_DATE}T10:52`, `${BOOKING_DATE}T11:37`, { id: OTHER_ID }),
+  );
+}
+
+function cancelFirstBooking(): void {
+  api.appointments = api.appointments.map((appointment) =>
+    appointment.id === OTHER_ID ? appointment : { ...appointment, status: "cancelled" as const },
+  );
+}
+
+async function openCancelFormOf(name: string, reason: string): Promise<HTMLElement> {
+  const card = await within(board()).findByRole("article", { name });
+  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+  const field = within(card).getByLabelText("Reason for cancelling");
+  fireEvent.change(field, { target: { value: reason } });
+  return card;
+}
+
+function reasonOfSecondCard(): HTMLElement {
+  const card = within(board()).getByRole("article", { name: "10:52–11:37 Wheel alignment" });
+  return within(card).getByLabelText("Reason for cancelling");
+}
+
+test("cancelling one card of a shared cell keeps the other card's open cancel form", async () => {
+  pushRowSharingBookings();
+  server.use(
+    http.post("/api/appointments/:id/cancel", () => {
+      cancelFirstBooking();
+      return HttpResponse.json(api.appointments[0]);
+    }),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
+  const first = await openCancelFormOf("10:07–10:52 Wheel alignment", "Customer called");
+
+  fireEvent.click(within(first).getByRole("button", { name: "Confirm cancel" }));
+
+  await waitFor(() => {
+    expect(entryTexts()).toHaveLength(1);
+  });
+  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Day board" }));
+});
+
+test("a cancel form in use keeps its text and focus when a colleague cancels the card above it", async () => {
+  pushRowSharingBookings();
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
+  expect(document.activeElement).toBe(reasonOfSecondCard());
+
+  cancelFirstBooking();
+  fireEvent(window, new Event("visibilitychange"));
+
+  await waitFor(() => {
+    expect(entryTexts()).toHaveLength(1);
+  });
+  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
+  expect(document.activeElement).toBe(reasonOfSecondCard());
+});
+
+test("a cancel form refused after its card moved shows why and takes focus back", async () => {
+  pushRowSharingBookings();
+  let refuse: () => void = () => undefined;
+  server.use(
+    http.post(
+      "/api/appointments/:id/cancel",
+      () =>
+        new Promise<Response>((resolve) => {
+          refuse = () => {
+            resolve(problemResponse(503, "BUSY"));
+          };
+        }),
+    ),
+  );
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  const second = await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
+  fireEvent.click(within(second).getByRole("button", { name: "Confirm cancel" }));
+  cancelFirstBooking();
+  fireEvent(window, new Event("visibilitychange"));
+  await waitFor(() => {
+    expect(entryTexts()).toHaveLength(1);
+  });
+  expect(reasonOfSecondCard()).toHaveProperty("disabled", true);
+
+  refuse();
+
+  expect(await within(board()).findByText("Busy, try again.")).toBeTruthy();
+  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
+  expect(document.activeElement).toBe(reasonOfSecondCard());
+});
+
+test("an open cancel form stays open in the other view and closes with the day", async () => {
+  pushRowSharingBookings();
+  renderApp();
+  await openBoardOn(BOOKING_DATE);
+  await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
+
+  fireEvent.click(within(board()).getByLabelText("Technicians"));
+  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
+
+  fireEvent.change(inputByLabel("Board date"), { target: { value: "2027-07-15" } });
+  fireEvent.change(inputByLabel("Board date"), { target: { value: BOOKING_DATE } });
+  await within(board()).findAllByRole("article");
+  expect(within(board()).queryByLabelText("Reason for cancelling")).toBeNull();
+});
 
 test("live bookings that only touch keep a cell each", async () => {
   api.appointments.push(

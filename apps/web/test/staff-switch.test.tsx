@@ -13,6 +13,7 @@ import {
   BOOKING_DATE,
   cachedAppointmentIds,
   DISTRICT_7,
+  everythingCached,
   fillValidBooking,
   HILLTOP,
   installScrollSpy,
@@ -49,10 +50,15 @@ interface HeldWrite {
   answer: (response: Response) => void;
 }
 
+interface HeldList {
+  release: (response?: Response) => void;
+}
+
 const server = setupServer();
 let seen: SeenRequest[] = [];
 let sent: SentWrite[] = [];
 let held: HeldWrite[] = [];
+let heldLists: HeldList[] = [];
 let onBoard: Appointment[] = [];
 let unwatchedFetch = globalThis.fetch;
 
@@ -132,6 +138,20 @@ function watchWrites(): void {
   };
 }
 
+async function settleWhatIsStillHeld(): Promise<void> {
+  for (const list of heldLists) list.release();
+  await waitFor(() => {
+    for (const write of held) write.answer(problemResponse(503, "BUSY"));
+    expect(staffStore.isKept()).toBe(false);
+  });
+  await waitForIdle();
+  await nextTask();
+}
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 beforeAll(() => {
   server.listen({ onUnhandledFrame: "error" });
 });
@@ -139,13 +159,15 @@ beforeEach(() => {
   seen = [];
   sent = [];
   held = [];
+  heldLists = [];
   onBoard = [];
   server.use(...staffScopedHandlers, ...heldWriteHandlers);
   watchWrites();
   installScrollSpy();
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await settleWhatIsStillHeld();
   globalThis.fetch = unwatchedFetch;
   server.resetHandlers();
   inspectorStore.clear();
@@ -175,12 +197,12 @@ function chooseStaff(staffId: string): void {
   fireEvent.change(staffPicker(), { target: { value: staffId } });
 }
 
-function switchStatus(): HTMLElement {
-  return within(screen.getByRole("banner")).getByRole("status");
+function switchFailure(): HTMLElement {
+  return within(screen.getByRole("banner")).getByRole("alert");
 }
 
-interface HeldList {
-  release: (response?: Response) => void;
+function switchStatus(): HTMLElement {
+  return within(screen.getByRole("banner")).getByRole("status");
 }
 
 function holdListOf(staffId: string): HeldList {
@@ -193,24 +215,26 @@ function holdListOf(staffId: string): HeldList {
       request.headers.get("x-dev-staff-id") === staffId ? answer : undefined,
     ),
   );
-  return {
+  const list: HeldList = {
     release: (response = HttpResponse.json(VISIBLE[staffId])) => {
       settle(response);
     },
   };
+  heldLists.push(list);
+  return list;
 }
 
 function listAnswers(): number {
   return inspectorStore.getSnapshot().filter((entry) => entry.path === "/api/dealerships").length;
 }
 
-async function letListArrive(list: HeldList): Promise<void> {
+async function letListArrive(list: HeldList, response?: Response): Promise<void> {
   const before = listAnswers();
-  list.release();
+  list.release(response);
   await waitFor(() => {
     expect(listAnswers()).toBe(before + 1);
   });
-  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  await act(nextTask);
 }
 
 async function heldWrites(count: number): Promise<void> {
@@ -231,14 +255,18 @@ async function expectSettledAs(staff: { id: string; name: string }): Promise<voi
 
 const riversideBooking = appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`);
 
+function putOnBoard(appointment: Appointment): void {
+  onBoard = [...onBoard.filter((entry) => entry.id !== appointment.id), appointment];
+}
+
 function answerBooked(write: HeldWrite): void {
-  onBoard = [riversideBooking];
+  putOnBoard(riversideBooking);
   write.answer(HttpResponse.json(riversideBooking, { status: 201 }));
 }
 
 function answerCancelled(write: HeldWrite, appointment = riversideBooking): void {
   const cancelled: Appointment = { ...appointment, status: "cancelled" };
-  onBoard = [cancelled];
+  putOnBoard(cancelled);
   write.answer(HttpResponse.json(cancelled));
 }
 
@@ -393,6 +421,8 @@ test("a cancel confirmed while a switch loads is sent as the person the page nam
 
 test("a switch that fails stays on the old person and says why", async () => {
   await readyToBook();
+  const region = switchFailure();
+  expect(region.textContent).toBe("");
   const sam = holdListOf(SAM.id);
   chooseStaff(SAM.id);
   expect(namedStaff()).toBe("Riley");
@@ -401,6 +431,8 @@ test("a switch that fails stays on the old person and says why", async () => {
   sam.release(problemResponse(503, "BUSY"));
 
   expect(await screen.findByText("Could not switch to Sam. The server answered 503.")).toBeTruthy();
+  expect(switchFailure()).toBe(region);
+  expect(region.textContent).toBe("Could not switch to Sam. The server answered 503.");
   await expectSettledAs(RILEY);
   submitBooking();
   await heldWrites(1);
@@ -492,6 +524,72 @@ test("a switch that loads during a booking waits for it, the resend included", a
   expect(within(bookingMade()).getByText("confirmed")).toBeTruthy();
 });
 
+test("a switch that loads while a picked alternative is booked waits for it, the resend included", async () => {
+  await readyToBook();
+  submitBooking();
+  await heldWrites(1);
+  held[0].answer(
+    problemResponse(409, "SLOT_UNAVAILABLE", {
+      reason: "no_bay",
+      alternatives: [{ localStart: `${BOOKING_DATE}T10:00`, capacity: 1 }],
+    }),
+  );
+  const alternatives = await screen.findByRole("group", { name: "Other free times" });
+  const sam = holdListOf(SAM.id);
+  chooseStaff(SAM.id);
+  fireEvent.click(within(alternatives).getByRole("button", { name: "10:00" }));
+  await heldWrites(2);
+
+  await letListArrive(sam);
+  expect(namedStaff()).toBe("Riley");
+  held[1].answer(HttpResponse.error());
+  await heldWrites(3);
+
+  expect(sent.slice(1)).toMatchObject([
+    { staff: RILEY.id, named: "Riley" },
+    { staff: RILEY.id, named: "Riley" },
+  ]);
+  expect(sent[2].key).toBe(sent[1].key);
+  answerBooked(held[2]);
+  await expectSettledAs(SAM);
+});
+
+test("two switches waiting for one cancel end on the last person chosen", async () => {
+  onBoard = [riversideBooking];
+  await readyToBook();
+  const lists = { sam: holdListOf(SAM.id), linh: holdListOf(LINH.id) };
+  await confirmCancelOnBoard();
+  await heldWrites(1);
+  chooseStaff(SAM.id);
+  await letListArrive(lists.sam);
+  chooseStaff(LINH.id);
+  await letListArrive(lists.linh);
+  expect(namedStaff()).toBe("Riley");
+  seen = [];
+
+  answerCancelled(held[0]);
+
+  await expectSettledAs(LINH);
+  expect(seen.map((request) => request.staff)).not.toContain(SAM.id);
+});
+
+test.each([
+  { ending: "fails", response: () => problemResponse(503, "BUSY") },
+  { ending: "loads", response: () => HttpResponse.json(VISIBLE[SAM.id]) },
+])("an older switch that $ending leaves the newer one's text alone", async ({ response }) => {
+  await readyToBook();
+  const lists = { sam: holdListOf(SAM.id), linh: holdListOf(LINH.id) };
+  chooseStaff(SAM.id);
+  chooseStaff(LINH.id);
+
+  await letListArrive(lists.sam, response());
+
+  expect(switchStatus().textContent).toBe("Switching to Linh…");
+  expect(within(screen.getByRole("banner")).queryByText(/Could not switch/)).toBeNull();
+  lists.linh.release();
+  await expectSettledAs(LINH);
+});
+
 test("a switch that loads during a cancel waits for its answer", async () => {
   onBoard = [riversideBooking];
   await readyToBook();
@@ -578,6 +676,7 @@ test("a switch to someone who cannot see the dealership keeps no other booking o
   await waitForIdle();
   await bookAndCancelOnBoard();
   expect(cachedAppointmentIds()).toContain(earlier.id);
+  expect(everythingCached()).toContain("Kim Earlier");
   seen = [];
 
   chooseStaff(LINH.id);
@@ -587,7 +686,7 @@ test("a switch to someone who cannot see the dealership keeps no other booking o
   await waitForIdle();
 
   expect(cachedAppointmentIds()).not.toContain(earlier.id);
-  expect(bookingMade().textContent).not.toContain("Jo Bloggs");
+  expect(everythingCached()).not.toContain("Kim Earlier");
   expect(within(bookingMade()).getByText("cancelled")).toBeTruthy();
   expect(bookingHeadline()).toBe("Cancelled 09:30–10:15 on 2027-07-14.");
   expect(seen.filter((request) => mentionsAny(request.url, [RIVERSIDE, HILLTOP]))).toEqual([]);

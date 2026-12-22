@@ -92,11 +92,13 @@ export function StaffPicker({ disabled = false }: StaffPickerProps) {
       <p role="status" className="hint switch-status">
         {pendingId === null ? "" : `Switching to ${staffNameOf(pendingId)}…`}
       </p>
-      {failure !== null && (
-        <p id={errorId} className="field-error">
-          {failure}
-        </p>
-      )}
+      <div role="alert" className="switch-failure">
+        {failure !== null && (
+          <p id={errorId} className="field-error">
+            {failure}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

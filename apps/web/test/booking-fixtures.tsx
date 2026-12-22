@@ -206,6 +206,11 @@ export function cachedAppointmentIds(): unknown[] {
     .map((query) => query.queryKey[1]);
 }
 
+export function everythingCached(): string {
+  const queries = renderedClient?.getQueryCache().getAll() ?? [];
+  return JSON.stringify(queries.map((query) => query.state.data));
+}
+
 export function renderApp(bookingTimeoutMs?: number): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
