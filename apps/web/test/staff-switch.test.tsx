@@ -24,6 +24,9 @@ import {
   submitBooking,
   TECHNICIANS,
   waitForIdle,
+  cancelDialog,
+  confirmCancel,
+  openCancelDialog,
 } from "./booking-fixtures.js";
 
 const [RILEY, SAM, LINH] = SEEDED_STAFF;
@@ -272,11 +275,9 @@ function answerCancelled(write: HeldWrite, appointment = riversideBooking): void
 
 async function confirmCancelOnBoard(): Promise<void> {
   const dayBoard = screen.getByRole("region", { name: "Day board" });
-  fireEvent.click(await within(dayBoard).findByRole("button", { name: "Cancel" }));
-  fireEvent.change(within(dayBoard).getByLabelText("Reason for cancelling"), {
-    target: { value: "Customer called" },
-  });
-  fireEvent.click(within(dayBoard).getByRole("button", { name: "Confirm cancel" }));
+  await within(dayBoard).findByRole("button", { name: "Cancel" });
+  openCancelDialog();
+  confirmCancel("Customer called");
 }
 
 async function readyToBook(): Promise<void> {
@@ -605,6 +606,28 @@ test("a switch that loads during a cancel waits for its answer", async () => {
   answerCancelled(held[0]);
   await expectSettledAs(LINH);
   expect(cachedAppointmentIds()).toEqual([]);
+});
+
+test("a switch that loads while the cancel dialog is open waits until it closes", async () => {
+  onBoard = [riversideBooking];
+  await readyToBook();
+  const linh = holdListOf(LINH.id);
+  chooseStaff(LINH.id);
+  openCancelDialog();
+
+  await letListArrive(linh);
+  expect(namedStaff()).toBe("Riley");
+  expect(cancelDialog().textContent).toContain("09:30–10:15");
+  confirmCancel("Customer called");
+  await heldWrites(1);
+  expect(sent).toMatchObject([{ staff: RILEY.id, named: "Riley" }]);
+  held[0].answer(problemResponse(503, "BUSY"));
+
+  expect(await within(cancelDialog()).findByText("Busy, try again.")).toBeTruthy();
+  await waitForIdle();
+  expect(namedStaff()).toBe("Riley");
+  fireEvent.click(within(cancelDialog()).getByRole("button", { name: "Keep booking" }));
+  await expectSettledAs(LINH);
 });
 
 test("a switch that loads during a race waits for its bookings", async () => {

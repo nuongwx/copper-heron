@@ -38,6 +38,8 @@ import {
   submitBooking,
   waitForIdle,
   type FakeApi,
+  confirmCancel,
+  openCancelDialog,
 } from "./booking-fixtures.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -914,11 +916,8 @@ test("cancelling the booking on show updates its confirmation", async () => {
 
   const dayBoard = screen.getByRole("region", { name: "Day board" });
   const card = await within(dayBoard).findByRole("article");
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
-    target: { value: "Customer called" },
-  });
-  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+  openCancelDialog(card);
+  confirmCancel("Customer called");
 
   await waitFor(() => {
     expect(

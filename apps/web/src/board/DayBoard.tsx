@@ -1,26 +1,23 @@
-import {
+import type {
   Appointment,
-  CancelRequest,
-  type Availability,
-  type DayBoard as DayBoardData,
-  type Dealership,
-  type ServiceType,
+  Availability,
+  DayBoard as DayBoardData,
+  Dealership,
+  ServiceType,
 } from "@app/contract";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
-import { apiFetch } from "../api/client.js";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { flushSync } from "react-dom";
 import {
-  appointmentQuery,
   availabilityQuery,
   dayBoardQuery,
   isLocalDate,
   loadFailure,
-  refreshBookings,
   serviceTypesQuery,
 } from "../api/queries.js";
-import { staffStore } from "../staff/staff-store.js";
 import { DATE_PLACEHOLDER, dateProblemOf } from "../time/local-input.js";
 import { clockAt, clockOf, datePartOf, localRange, minutesOf } from "../time/local-values.js";
+import { CancelDialog } from "./CancelDialog.js";
 
 type Axis = "bay" | "technician";
 
@@ -166,184 +163,12 @@ function cardCellsOf(
   return cells;
 }
 
-function cancelFailure(status: number): string {
-  if (status === 0) return "No answer from the server. The board has been refreshed: check it.";
-  if (status === 409) return "This appointment has already changed. The board has been refreshed.";
-  if (status === 404) return "This appointment was not found.";
-  if (status === 503) return "Busy, try again.";
-  return `The server could not cancel it (${String(status)}).`;
+function cancelButtonIdOf(appointment: Appointment): string {
+  return `cancel-${appointment.id}`;
 }
 
-interface CancelDraft {
-  reason: string;
-  sending: boolean;
-  error: string | null;
-}
-
-interface CancelForms {
-  draftOf: (appointmentId: string) => CancelDraft | undefined;
-  change: (appointmentId: string, draft: CancelDraft) => void;
-  close: (appointmentId: string) => void;
-  focusedId: RefObject<string | null>;
-}
-
-interface CancelDrafts {
-  viewKey: string;
-  byId: ReadonlyMap<string, CancelDraft>;
-}
-
-const EMPTY_DRAFT: CancelDraft = { reason: "", sending: false, error: null };
-
-function useCancelForms(viewKey: string): CancelForms {
-  const [drafts, setDrafts] = useState<CancelDrafts>({ viewKey, byId: new Map() });
-  if (drafts.viewKey !== viewKey) setDrafts({ viewKey, byId: new Map() });
-  const focusedId = useRef<string | null>(null);
-
-  function edit(apply: (byId: Map<string, CancelDraft>) => void): void {
-    setDrafts((current) => {
-      if (current.viewKey !== viewKey) return current;
-      const byId = new Map(current.byId);
-      apply(byId);
-      return { viewKey, byId };
-    });
-  }
-
-  return {
-    draftOf: (appointmentId) => drafts.byId.get(appointmentId),
-    change: (appointmentId, draft) => {
-      edit((byId) => byId.set(appointmentId, draft));
-    },
-    close: (appointmentId) => {
-      edit((byId) => byId.delete(appointmentId));
-    },
-    focusedId,
-  };
-}
-
-interface CancelControlProps {
-  appointment: Appointment;
-  label: string;
-  forms: CancelForms;
-  onDone: (message: string) => void;
-}
-
-function CancelControl({ appointment, label, forms, onDone }: CancelControlProps) {
-  const queryClient = useQueryClient();
-  const reasonId = useId();
-  const errorId = useId();
-  const reasonRef = useRef<HTMLInputElement>(null);
-  const cancelButtonRef = useRef<HTMLButtonElement>(null);
-  const { focusedId } = forms;
-  const draft = forms.draftOf(appointment.id);
-
-  useEffect(() => {
-    if (focusedId.current !== appointment.id) return;
-    (reasonRef.current ?? cancelButtonRef.current)?.focus();
-  }, [appointment.id, draft, focusedId]);
-
-  const rememberFocus = {
-    onFocus: () => {
-      focusedId.current = appointment.id;
-    },
-    onBlur: () => {
-      focusedId.current = null;
-    },
-  };
-
-  function changeAndFocus(next: CancelDraft): void {
-    focusedId.current = appointment.id;
-    forms.change(appointment.id, next);
-  }
-
-  if (draft === undefined) {
-    return (
-      <button
-        ref={cancelButtonRef}
-        type="button"
-        className="quiet"
-        {...rememberFocus}
-        onClick={() => {
-          changeAndFocus(EMPTY_DRAFT);
-        }}
-      >
-        Cancel
-      </button>
-    );
-  }
-
-  const { reason, sending, error } = draft;
-
-  async function confirm(): Promise<void> {
-    const parsed = CancelRequest.safeParse({ reason });
-    if (!parsed.success) {
-      changeAndFocus({ reason, sending: false, error: "Enter a reason." });
-      return;
-    }
-    forms.change(appointment.id, { reason, sending: true, error: null });
-    const result = await apiFetch({
-      method: "POST",
-      path: `/api/appointments/${encodeURIComponent(appointment.id)}/cancel`,
-      schema: Appointment,
-      body: parsed.data,
-    });
-    if (result.ok) {
-      queryClient.setQueryData(appointmentQuery(result.data.id).queryKey, result.data);
-      focusedId.current = null;
-      forms.close(appointment.id);
-      onDone(`Cancelled ${label}.`);
-    } else {
-      changeAndFocus({ reason, sending: false, error: cancelFailure(result.status) });
-    }
-    refreshBookings(queryClient);
-  }
-
-  return (
-    <form
-      className="cancel-form"
-      aria-label={`Cancel ${label}`}
-      noValidate
-      {...rememberFocus}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void staffStore.keepWhile(confirm);
-      }}
-    >
-      <label htmlFor={reasonId}>Reason for cancelling</label>
-      <input
-        ref={reasonRef}
-        id={reasonId}
-        value={reason}
-        disabled={sending}
-        autoComplete="off"
-        aria-invalid={error === null ? undefined : true}
-        aria-describedby={error === null ? undefined : errorId}
-        onChange={(event) => {
-          forms.change(appointment.id, { ...draft, reason: event.target.value });
-        }}
-      />
-      {error !== null && (
-        <p id={errorId} className="field-error">
-          {error}
-        </p>
-      )}
-      <div className="cancel-actions">
-        <button type="submit" className="danger" disabled={sending}>
-          Confirm cancel
-        </button>
-        <button
-          type="button"
-          className="quiet"
-          disabled={sending}
-          onClick={() => {
-            focusedId.current = appointment.id;
-            forms.close(appointment.id);
-          }}
-        >
-          Keep
-        </button>
-      </div>
-    </form>
-  );
+function isStill(opened: Appointment): (current: Appointment) => boolean {
+  return (current) => JSON.stringify(current) === JSON.stringify(opened);
 }
 
 interface AppointmentCardProps {
@@ -351,8 +176,7 @@ interface AppointmentCardProps {
   axis: Axis;
   minutes: number;
   serviceName: string;
-  forms: CancelForms;
-  onCancelled: (message: string) => void;
+  onCancel: (appointment: Appointment) => void;
 }
 
 function AppointmentCard({
@@ -360,8 +184,7 @@ function AppointmentCard({
   axis,
   minutes,
   serviceName,
-  forms,
-  onCancelled,
+  onCancel,
 }: AppointmentCardProps) {
   const range = localRange(appointment.localStart, appointment.localEnd);
   return (
@@ -383,12 +206,17 @@ function AppointmentCard({
         {appointment.status}
       </p>
       {appointment.status === CANCELLABLE_STATUS && (
-        <CancelControl
-          appointment={appointment}
-          label={`${range} ${serviceName}`}
-          forms={forms}
-          onDone={onCancelled}
-        />
+        <button
+          id={cancelButtonIdOf(appointment)}
+          type="button"
+          className="quiet"
+          aria-haspopup="dialog"
+          onClick={() => {
+            onCancel(appointment);
+          }}
+        >
+          Cancel
+        </button>
       )}
     </article>
   );
@@ -426,7 +254,7 @@ export function DayBoard({
   const [axis, setAxis] = useState<Axis>("bay");
   const viewKey = `${dealership.id} ${date}`;
   const [announcement, setAnnouncement] = useState<BoardAnnouncement | null>(null);
-  const cancelForms = useCancelForms(viewKey);
+  const [cancelling, setCancelling] = useState<Appointment | null>(null);
   const [cancelledOpen, setCancelledOpen] = useState(false);
   if (announcement !== null && announcement.viewKey !== viewKey) setAnnouncement(null);
   const axisName = useId();
@@ -438,6 +266,12 @@ export function DayBoard({
 
   const serviceNameOf = (id: string) =>
     serviceTypes.data?.find((serviceType) => serviceType.id === id)?.name ?? "Service type";
+
+  function closeCancelDialog(): void {
+    flushSync(() => {
+      setCancelling(null);
+    });
+  }
 
   return (
     <div className="day-board">
@@ -535,13 +369,27 @@ export function DayBoard({
             slotMinutes={dealership.slotMinutes}
             freeSpan={freeSpan}
             serviceNameOf={serviceNameOf}
-            cancelForms={cancelForms}
-            onCancelled={(message) => {
-              setAnnouncement({ viewKey, message });
-              onCancelFinished?.();
-            }}
+            onCancel={setCancelling}
           />
         </>
+      )}
+      {cancelling !== null && (
+        <CancelDialog
+          appointment={cancelling}
+          serviceName={serviceNameOf(cancelling.serviceTypeId)}
+          changed={board.data !== undefined && !board.data.appointments.some(isStill(cancelling))}
+          onKeep={() => {
+            closeCancelDialog();
+            const cancelButton = document.getElementById(cancelButtonIdOf(cancelling));
+            if (cancelButton === null) onCancelFinished?.();
+            else cancelButton.focus();
+          }}
+          onCancelled={(message) => {
+            setAnnouncement({ viewKey, message });
+            closeCancelDialog();
+            onCancelFinished?.();
+          }}
+        />
       )}
     </div>
   );
@@ -553,8 +401,7 @@ interface BoardTableProps {
   slotMinutes: number;
   freeSpan: Span | null;
   serviceNameOf: (serviceTypeId: string) => string;
-  cancelForms: CancelForms;
-  onCancelled: (message: string) => void;
+  onCancel: (appointment: Appointment) => void;
 }
 
 function BoardTable({
@@ -563,8 +410,7 @@ function BoardTable({
   slotMinutes,
   freeSpan,
   serviceNameOf,
-  cancelForms,
-  onCancelled,
+  onCancel,
 }: BoardTableProps) {
   const step = slotMinutes > 0 ? slotMinutes : FALLBACK_SLOT_MINUTES;
   const columns = columnsOf(board, axis);
@@ -638,8 +484,7 @@ function BoardTable({
                           axis={axis}
                           minutes={minutes}
                           serviceName={serviceNameOf(appointment.serviceTypeId)}
-                          forms={cancelForms}
-                          onCancelled={onCancelled}
+                          onCancel={onCancel}
                         />
                       ))}
                     </div>

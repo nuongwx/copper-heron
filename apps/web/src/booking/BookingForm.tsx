@@ -982,7 +982,7 @@ interface BookingMadeProps {
 function BookingMade({ appointment, serviceName }: BookingMadeProps) {
   const headingId = useId();
   return (
-    <div className="booking-made" role="group" aria-labelledby={headingId}>
+    <div className="booking-facts" role="group" aria-labelledby={headingId}>
       <h3 id={headingId}>Booking made</h3>
       <dl>
         <dt>Date</dt>

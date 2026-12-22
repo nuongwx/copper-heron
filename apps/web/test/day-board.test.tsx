@@ -9,6 +9,8 @@ import {
   BAYS,
   ALIGNMENT,
   BOOKING_DATE,
+  cancelDialog,
+  confirmCancel,
   createFakeApi,
   expectInlineError,
   expectNoInlineError,
@@ -17,6 +19,7 @@ import {
   inputByLabel,
   installScrollSpy,
   OIL,
+  openCancelDialog,
   problemResponse,
   referenceHandlers,
   renderApp,
@@ -69,6 +72,10 @@ function cardCell(name: string): HTMLTableCellElement {
   const cell = within(board()).getByRole("article", { name }).closest("td");
   if (cell === null) throw new Error(`${name} is not in a cell`);
   return cell;
+}
+
+function reasonField(): HTMLInputElement {
+  return inputByLabel("Reason for cancelling");
 }
 
 function cancelledLine(count: number): HTMLElement {
@@ -259,17 +266,20 @@ test("cancel asks for a reason and refreshes the board", async () => {
   );
   renderApp();
   await openBoardOn(BOOKING_DATE);
-  const card = await within(board()).findByRole("article");
+  await within(board()).findByRole("article");
 
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  const reason = within(card).getByLabelText("Reason for cancelling");
-  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+  const dialog = openCancelDialog();
+  const alert = within(dialog).getByRole("alert");
+  expect(alert.textContent).toBe("");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm cancel" }));
   expect(api.cancels).toHaveLength(0);
-  expect(within(card).getByText("Enter a reason.")).toBeTruthy();
+  expect(within(dialog).getByRole("alert")).toBe(alert);
+  expect(alert.textContent).toBe("Enter a reason.");
+  expect(document.activeElement).toBe(reasonField());
+  expect(reasonField().getAttribute("aria-invalid")).toBe("true");
 
   const boardGetsBefore = api.boardDates.length;
-  fireEvent.change(reason, { target: { value: "Customer called" } });
-  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+  confirmCancel("Customer called");
 
   await waitFor(() => {
     expect(entryTexts()).toEqual([
@@ -369,7 +379,7 @@ test("an empty day draws from the earliest free start to the latest free end", a
   expect(within(board()).queryByRole("article")).toBeNull();
 });
 
-test("cancel moves focus to the reason, and Keep or a finished cancel moves it back", async () => {
+test("cancel moves focus to the reason, Keep booking moves it back and a finished cancel to the heading", async () => {
   const appointment = appointmentAt(`${BOOKING_DATE}T09:30`, `${BOOKING_DATE}T10:15`);
   api.appointments.push(appointment);
   server.use(
@@ -383,17 +393,15 @@ test("cancel moves focus to the reason, and Keep or a finished cancel moves it b
   await openBoardOn(BOOKING_DATE);
   const card = await within(board()).findByRole("article");
 
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  expect(document.activeElement).toBe(within(card).getByLabelText("Reason for cancelling"));
+  openCancelDialog(card);
+  expect(document.activeElement).toBe(reasonField());
 
-  fireEvent.click(within(card).getByRole("button", { name: "Keep" }));
+  fireEvent.click(within(cancelDialog()).getByRole("button", { name: "Keep booking" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Cancel" }));
 
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
-    target: { value: "Customer called" },
-  });
-  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+  openCancelDialog(card);
+  confirmCancel("Customer called");
 
   await waitFor(() => {
     expect(entryTexts()).toEqual([
@@ -482,12 +490,8 @@ test("a day without a cancelled booking has no cancelled line", async () => {
 });
 
 async function cancelCard(name: string): Promise<void> {
-  const card = await within(board()).findByRole("article", { name });
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
-    target: { value: "Customer called" },
-  });
-  fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+  openCancelDialog(await within(board()).findByRole("article", { name }));
+  confirmCancel("Customer called");
 }
 
 function answerCancelsById(): void {
@@ -692,103 +696,161 @@ function cancelFirstBooking(): void {
   );
 }
 
-async function openCancelFormOf(name: string, reason: string): Promise<HTMLElement> {
-  const card = await within(board()).findByRole("article", { name });
-  fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-  const field = within(card).getByLabelText("Reason for cancelling");
-  fireEvent.change(field, { target: { value: reason } });
-  return card;
-}
+const SECOND_CARD = "10:52–11:37 Wheel alignment";
 
-function reasonOfSecondCard(): HTMLElement {
-  const card = within(board()).getByRole("article", { name: "10:52–11:37 Wheel alignment" });
-  return within(card).getByLabelText("Reason for cancelling");
-}
-
-test("cancelling one card of a shared cell keeps the other card's open cancel form", async () => {
+async function openDialogOfSecondCard(): Promise<void> {
   pushRowSharingBookings();
-  server.use(
-    http.post("/api/appointments/:id/cancel", () => {
-      cancelFirstBooking();
-      return HttpResponse.json(api.appointments[0]);
-    }),
-  );
   renderApp();
   await openBoardOn(BOOKING_DATE);
-  await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
-  const first = await openCancelFormOf("10:07–10:52 Wheel alignment", "Customer called");
+  openCancelDialog(await within(board()).findByRole("article", { name: SECOND_CARD }));
+  fireEvent.change(reasonField(), { target: { value: "Wrong car" } });
+}
 
-  fireEvent.click(within(first).getByRole("button", { name: "Confirm cancel" }));
+function refreshBoard(): void {
+  fireEvent(window, new Event("visibilitychange"));
+}
 
+function pressEscape(): void {
+  if (fireEvent(cancelDialog(), new Event("cancel", { cancelable: true }))) {
+    fireEvent(cancelDialog(), new Event("close"));
+  }
+}
+
+function secondCancelButton(): HTMLElement {
+  const card = within(board()).getByRole("article", { name: SECOND_CARD });
+  return within(card).getByRole("button", { name: "Cancel" });
+}
+
+test("the cancel dialog names its booking and leaves the card as it was", async () => {
+  await openDialogOfSecondCard();
+
+  const dialog = screen.getByRole("dialog", { name: "Cancel booking" });
+  expect(Array.from(dialog.querySelectorAll("dt, dd")).map((part) => part.textContent)).toEqual([
+    "Date",
+    BOOKING_DATE,
+    "Time",
+    "10:52–11:37",
+    "Service type",
+    "Wheel alignment",
+    "Bay",
+    "Alignment 1",
+    "Technician",
+    "Ana",
+  ]);
+  expect(within(cardCell(SECOND_CARD)).queryByRole("textbox")).toBeNull();
+  expect(secondCancelButton()).toBeTruthy();
+});
+
+test.each(["Escape", "Keep booking"])(
+  "%s returns focus to the card's button after a refresh moved the card",
+  async (way) => {
+    await openDialogOfSecondCard();
+    const buttonBefore = secondCancelButton();
+    cancelFirstBooking();
+    refreshBoard();
+    await waitFor(() => {
+      expect(entryTexts()).toHaveLength(1);
+    });
+    expect(reasonField().value).toBe("Wrong car");
+    expect(secondCancelButton()).not.toBe(buttonBefore);
+
+    if (way === "Escape") pressEscape();
+    else fireEvent.click(within(cancelDialog()).getByRole("button", { name: way }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(secondCancelButton());
+    expect(api.cancels).toEqual([]);
+  },
+);
+
+test("a cancel in flight cannot be sent twice or hidden, and each failure keeps the reason", async () => {
+  const answers: ((response: Response) => void)[] = [];
+  server.use(
+    http.post("/api/appointments/:id/cancel", async ({ params, request }) => {
+      api.cancels.push({ id: String(params.id), body: await request.json() });
+      return new Promise<Response>((resolve) => answers.push(resolve));
+    }),
+  );
+  await openDialogOfSecondCard();
+  const failures: [Response, string][] = [
+    [problemResponse(503, "BUSY"), "Busy, try again."],
+    [
+      problemResponse(409, "STATE_CHANGED"),
+      "This appointment has already changed. The board has been refreshed.",
+    ],
+    [problemResponse(404, "NOT_FOUND"), "This appointment was not found."],
+    [HttpResponse.error(), "No answer from the server. The board has been refreshed: check it."],
+  ];
+
+  for (const [index, [response, message]] of failures.entries()) {
+    const confirm = within(cancelDialog()).getByRole("button", { name: "Confirm cancel" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => {
+      expect(answers).toHaveLength(index + 1);
+    });
+    expect(confirm).toHaveProperty("disabled", true);
+    expect(within(cancelDialog()).getByRole("alert").textContent).toBe("");
+    expect(fireEvent(cancelDialog(), new Event("cancel", { cancelable: true }))).toBe(false);
+    fireEvent(cancelDialog(), new Event("close"));
+    expect(document.activeElement).toBe(reasonField());
+
+    answers[index](response);
+
+    expect(await within(cancelDialog()).findByText(message)).toBeTruthy();
+    expect(reasonField().value).toBe("Wrong car");
+    expect(document.activeElement).toBe(reasonField());
+  }
+  expect(api.cancels).toEqual(
+    failures.map(() => ({ id: OTHER_ID, body: { reason: "Wrong car" } })),
+  );
+});
+
+test.each([
+  { change: "cancelled", next: [{ status: "cancelled" as const }] },
+  {
+    change: "moved",
+    next: [{ localStart: `${BOOKING_DATE}T12:00`, localEnd: `${BOOKING_DATE}T12:45` }],
+  },
+  { change: "gone", next: [] },
+])("a booking $change behind its dialog can no longer be cancelled from it", async ({ next }) => {
+  await openDialogOfSecondCard();
+  api.appointments = [
+    api.appointments[0],
+    ...next.map((overrides) => ({ ...api.appointments[1], ...overrides })),
+  ];
+  refreshBoard();
+
+  expect(
+    await within(cancelDialog()).findByText(
+      "This appointment has already changed. The board has been refreshed.",
+    ),
+  ).toBeTruthy();
+  expect(cancelDialog().textContent).toContain("10:52–11:37");
+  expect(within(cancelDialog()).getByRole("button", { name: "Confirm cancel" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(document.activeElement).toBe(reasonField());
+});
+
+test("closing the dialog of a booking a colleague cancelled moves focus to the heading", async () => {
+  await openDialogOfSecondCard();
+  api.appointments = [api.appointments[0]];
+  refreshBoard();
   await waitFor(() => {
-    expect(entryTexts()).toHaveLength(1);
+    expect(within(board()).getAllByRole("article")).toHaveLength(1);
   });
-  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
+
+  pressEscape();
+
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Day board" }));
 });
 
-test("a cancel form in use keeps its text and focus when a colleague cancels the card above it", async () => {
-  pushRowSharingBookings();
-  renderApp();
-  await openBoardOn(BOOKING_DATE);
-  await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
-  expect(document.activeElement).toBe(reasonOfSecondCard());
-
-  cancelFirstBooking();
-  fireEvent(window, new Event("visibilitychange"));
-
-  await waitFor(() => {
-    expect(entryTexts()).toHaveLength(1);
-  });
-  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
-  expect(document.activeElement).toBe(reasonOfSecondCard());
-});
-
-test("a cancel form refused after its card moved shows why and takes focus back", async () => {
-  pushRowSharingBookings();
-  let refuse: () => void = () => undefined;
-  server.use(
-    http.post(
-      "/api/appointments/:id/cancel",
-      () =>
-        new Promise<Response>((resolve) => {
-          refuse = () => {
-            resolve(problemResponse(503, "BUSY"));
-          };
-        }),
-    ),
-  );
-  renderApp();
-  await openBoardOn(BOOKING_DATE);
-  const second = await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
-  fireEvent.click(within(second).getByRole("button", { name: "Confirm cancel" }));
-  cancelFirstBooking();
-  fireEvent(window, new Event("visibilitychange"));
-  await waitFor(() => {
-    expect(entryTexts()).toHaveLength(1);
-  });
-  expect(reasonOfSecondCard()).toHaveProperty("disabled", true);
-
-  refuse();
-
-  expect(await within(board()).findByText("Busy, try again.")).toBeTruthy();
-  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
-  expect(document.activeElement).toBe(reasonOfSecondCard());
-});
-
-test("an open cancel form stays open in the other view and closes with the day", async () => {
-  pushRowSharingBookings();
-  renderApp();
-  await openBoardOn(BOOKING_DATE);
-  await openCancelFormOf("10:52–11:37 Wheel alignment", "Wrong car");
-
-  fireEvent.click(within(board()).getByLabelText("Technicians"));
-  expect(reasonOfSecondCard()).toHaveProperty("value", "Wrong car");
-
-  fireEvent.change(inputByLabel("Board date"), { target: { value: "2027-07-15" } });
-  fireEvent.change(inputByLabel("Board date"), { target: { value: BOOKING_DATE } });
-  await within(board()).findAllByRole("article");
-  expect(within(board()).queryByLabelText("Reason for cancelling")).toBeNull();
+test("the reason stops at the longest length the server accepts", async () => {
+  await openDialogOfSecondCard();
+  expect(reasonField().maxLength).toBe(500);
 });
 
 test("live bookings that only touch keep a cell each", async () => {
@@ -849,12 +911,8 @@ test.each(["date", "dealership"] as const)(
     );
     renderApp();
     await openBoardOn(BOOKING_DATE);
-    const card = await within(board()).findByRole("article");
-    fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
-    fireEvent.change(within(card).getByLabelText("Reason for cancelling"), {
-      target: { value: "Customer called" },
-    });
-    fireEvent.click(within(card).getByRole("button", { name: "Confirm cancel" }));
+    openCancelDialog(await within(board()).findByRole("article"));
+    confirmCancel("Customer called");
     await waitFor(() => {
       expect(boardStatus().textContent).toBe("Cancelled 09:30–10:15 Wheel alignment.");
     });
