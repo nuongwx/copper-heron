@@ -18,9 +18,6 @@ import {
   type RaceResult,
 } from "./race.js";
 
-export const SIX_CONNECTIONS_NOTE =
-  "Browsers open at most 6 connections to one host over HTTP/1.1, so some of these requests wait in the browser before reaching the server. The race script sends them all at once.";
-
 export interface RaceTarget {
   dealership: Dealership;
   serviceTypeId: string;
@@ -157,7 +154,6 @@ export function RaceButton({ target }: RaceButtonProps) {
           Enter a whole number from {String(RACE_MIN_REQUESTS)} to {String(RACE_MAX_REQUESTS)}.
         </p>
       )}
-      <p className="hint">{SIX_CONNECTIONS_NOTE}</p>
       <div className="race-status" role="status" aria-live="polite">
         {status}
       </div>

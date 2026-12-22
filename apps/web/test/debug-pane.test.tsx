@@ -19,9 +19,6 @@ import {
   type FakeApi,
 } from "./booking-fixtures.js";
 
-const SIX_CONNECTIONS =
-  "Browsers open at most 6 connections to one host over HTTP/1.1, so some of these requests wait in the browser before reaching the server. The race script sends them all at once.";
-
 const server = setupServer();
 let api: FakeApi = createFakeApi();
 
@@ -106,12 +103,6 @@ test("pane shows request id and server timing for each call", async () => {
       expect(row.getByText(`lock ${String(lock?.durMs)} ms`)).toBeTruthy();
     });
   });
-});
-
-test("pane shows the 6-connection note", async () => {
-  server.use(...referenceHandlers(api));
-  renderApp();
-  expect(await within(debugPane()).findByText(SIX_CONNECTIONS)).toBeTruthy();
 });
 
 test("inspector shows the error body and clears", async () => {
