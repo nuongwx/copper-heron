@@ -89,14 +89,38 @@ describe("load summary", () => {
   });
 });
 
-describe("load command", () => {
-  it("stops with one plain line when no address is given", { timeout: 60_000 }, () => {
-    const run = spawnSync(process.execPath, ["--import", "tsx", "scripts/load.ts"], {
-      cwd: apiFolder,
-      encoding: "utf8",
-    });
-    expect(run.status).toBe(1);
+const SPAWN_LIMIT_MS = 20_000;
+
+const withoutNetwork = [
+  "--permission",
+  "--allow-fs-read=*",
+  "--allow-fs-write=*",
+  "--allow-child-process",
+  "--allow-worker",
+  "--disable-warning=SecurityWarning",
+];
+
+function runWithoutNetwork(...args: string[]) {
+  return spawnSync(process.execPath, [...withoutNetwork, ...args], {
+    cwd: apiFolder,
+    encoding: "utf8",
+    timeout: SPAWN_LIMIT_MS,
+  });
+}
+
+describe("load command", { timeout: 2 * SPAWN_LIMIT_MS }, () => {
+  it("runs here in a process that may not open a connection", () => {
+    const run = runWithoutNetwork("--print", 'process.permission.has("net")');
+    expect(run.stdout).toBe("false\n");
+  });
+
+  it("stops with one plain line when the address cannot be requested", () => {
+    const run = runWithoutNetwork(
+      ...["--import", "tsx", "scripts/load.ts"],
+      ...["--bases", "nowhere", "--clients", "1", "--seconds", "0.1"],
+    );
+    expect(run.stderr).toBe("--bases must list http addresses separated by commas, got nowhere\n");
     expect(run.stdout).toBe("");
-    expect(run.stderr).toMatch(/^--bases is required[^\n]*\n$/);
+    expect(run.status).toBe(1);
   });
 });
